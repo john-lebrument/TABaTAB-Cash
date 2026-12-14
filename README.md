@@ -1,8 +1,13 @@
-# TABaTAB Cash — version 2.16
+# TABaTAB Cash — version 2.17
 
 Visionneuse et explorateur d’images Windows portable avec onglets, favoris, navigation plein écran et outils de retouche.
 
 **[Télécharger la dernière version Windows](https://github.com/john-lebrument/tabatab-cash/releases/latest)** · **[Historique des versions et nouveautés](CHANGELOG.md)**
+
+## Nouveautés 2.17
+
+- **Outil Ratio (A)** dans la visionneuse en plein écran et dans les fenêtres flottantes B. Choisissez 1:1, 3:4, 2:3, 9:16, 4:3, 3:2, 16:9 ou 21:9. Le cadre reste fixe quand vous zoomez avec + et − (clavier ou pavé numérique) ou faites glisser l’image à la souris.
+- Le cadre reste rempli par l’image et les dimensions de sortie s’affichent en pixels. Entrée ou **Enregistrer…** propose d’écraser l’original ou de créer une copie nommée `nom_ratio_16x9`, par exemple. Échap ferme l’outil. Les images animées et multipages sont exclues pour préserver leurs trames ou pages.
 
 ## Nouveautés 2.16
 
@@ -118,6 +123,7 @@ Décompresser l’archive complète, puis lancer `TABaTAB Cash.exe` dans son dos
 | F | Flou |
 | Ctrl+T pendant le flou | Afficher / masquer les huit poignées de transformation |
 | L / R | Rotation gauche / droite |
+| A | Ouvrir l’outil Ratio |
 | H | Miroir horizontal gauche-droite |
 | S | Rechercher l’image sur Yandex.com et Google Lens |
 | Clic droit dans la visionneuse | Ouvrir les outils, dont « Images similaires (S) » |

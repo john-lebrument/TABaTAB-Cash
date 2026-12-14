@@ -321,15 +321,18 @@ def rename_images(paths, first_name):
 
 def crop_image(
     image_path: str | Path,
-    crop_box: tuple[int, int, int, int],
+    crop_box: tuple[float, float, float, float],
     destination_path: Optional[str | Path] = None,
     overwrite: bool = False,
     rotation_degrees: int = 0,
     horizontal_mirror: bool = False,
+    *,
+    output_size: tuple[int, int] | None = None,
 ) -> Path:
     """
-    Crops the image defined by crop_box (left, top, right, bottom) in original image pixels.
+    Crop the source after orientation, mirroring and rotation.
     If destination_path is None and not overwrite, generates a new filename with '_crop'.
+    With output_size, require an exact frame and verify the encoded dimensions before replacing anything.
     """
     src = Path(image_path)
     if destination_path is None:
@@ -342,24 +345,36 @@ def crop_image(
 
     # Open image, respect EXIF orientation
     with Image.open(src) as img:
+        if output_size is not None and getattr(img, 'n_frames', 1) != 1:
+            raise ValueError('Le cadrage Ratio est réservé aux images fixes à une seule page.')
         transposed = ImageOps.exif_transpose(img)
         if horizontal_mirror:
             transposed = ImageOps.mirror(transposed)
         if rotation_degrees % 360:
             transposed = transposed.rotate(-rotation_degrees, expand=True)
-        # crop_box: (left, top, right, bottom)
-        left, top, right, bottom = crop_box
-        
-        # Clamp to bounds
-        left = max(0, min(left, transposed.width - 1))
-        top = max(0, min(top, transposed.height - 1))
-        right = max(left + 1, min(right, transposed.width))
-        bottom = max(top + 1, min(bottom, transposed.height))
-
-        cropped = transposed.crop((left, top, right, bottom))
-        
-        # Save keeping format
         img_format = img.format or "JPEG"
+        left, top, right, bottom = crop_box
+        if output_size is not None:
+            if not (0 <= left < right <= transposed.width and 0 <= top < bottom <= transposed.height):
+                raise ValueError('Le cadre dépasse les dimensions de l’image source.')
+            if output_size == (right - left, bottom - top):
+                cropped = transposed.crop(crop_box)
+            else:
+                # Export even a tiny source at the exact requested proportions.
+                cropped = transposed.resize(output_size, Image.Resampling.BICUBIC, box=crop_box)
+            if img_format == 'ICO':
+                if overwrite and len(img.ico.sizes()) > 1:
+                    raise ValueError('Cette icône contient plusieurs tailles. Enregistrez une copie PNG.')
+                if not overwrite:
+                    dest = get_unique_destination_path(dest.parent, f'{dest.stem}.png')
+                    img_format = 'PNG'
+        else:
+            left = max(0, min(left, transposed.width - 1))
+            top = max(0, min(top, transposed.height - 1))
+            right = max(left + 1, min(right, transposed.width))
+            bottom = max(top + 1, min(bottom, transposed.height))
+            cropped = transposed.crop((left, top, right, bottom))
+
         save_kwargs = {}
         if transposed.info.get('icc_profile'):
             save_kwargs['icc_profile'] = transposed.info['icc_profile']
@@ -368,6 +383,8 @@ def crop_image(
             save_kwargs["subsampling"] = 0
         elif img_format.upper() == "PNG":
             save_kwargs["compress_level"] = 6
+        elif output_size is not None and img_format == 'ICO':
+            save_kwargs['sizes'] = [output_size]
 
     # Close the source before replacing it (required on Windows), and only
     # publish a completely encoded file. A failed save leaves the original intact.
@@ -376,6 +393,10 @@ def crop_image(
         temp_dest = Path(temp.name)
     try:
         cropped.save(temp_dest, format=img_format, **save_kwargs)
+        if output_size is not None:
+            with Image.open(temp_dest) as encoded:
+                if encoded.size != output_size:
+                    raise ValueError('Le format du fichier ne permet pas ces dimensions.')
         temp_dest.replace(dest)
     finally:
         temp_dest.unlink(missing_ok=True)

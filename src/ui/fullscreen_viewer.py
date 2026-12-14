@@ -32,8 +32,9 @@ from PyQt6.QtWidgets import (
 )
 
 from src.ui.crop_overlay import CropOverlayItem
-from src.utils.file_ops import crop_image, trash_image, restore_last_deleted, rename_images
+from src.utils.file_ops import crop_image, get_unique_destination_path, trash_image, restore_last_deleted, rename_images
 from src.ui.rename_dialog import rename_with_suggestion
+from src.ui.ratio_dialog import RatioDialog
 from src.ui.blur_tool import BlurSelection, blurred_regions, save_blurs
 from src.ui.metadata_panel import MetadataPanel
 from src.utils.windows_integration import reveal_in_explorer
@@ -389,6 +390,9 @@ class FullscreenImageViewer(QWidget):
         self.btn_crop.setToolTip("Activer le recadrage (X ou C)")
         self.btn_crop.clicked.connect(self.toggle_crop_mode)
         hud_layout.addWidget(self.btn_crop)
+        self.btn_ratio = QPushButton('Ratio (A)', self.hud)
+        self.btn_ratio.clicked.connect(self.open_ratio)
+        hud_layout.addWidget(self.btn_ratio)
         self.btn_blur = QPushButton('Flouter (F)', self.hud)
         self.btn_blur.clicked.connect(self.start_blur)
         hud_layout.addWidget(self.btn_blur)
@@ -1063,6 +1067,47 @@ class FullscreenImageViewer(QWidget):
             except Exception as e:
                 QMessageBox.critical(self, "Erreur", f"Impossible de recadrer l'image :\n{e}")
 
+    def open_ratio(self):
+        if not self.current_pixmap or not 0 <= self.current_index < len(self.image_list):
+            return
+        dialog = RatioDialog(self.current_pixmap, self)
+        dialog.save_requested.connect(lambda: self._save_ratio(dialog))
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+            self.view.setFocus()
+
+    def _save_ratio(self, dialog):
+        confirm = CropConfirmDialog(dialog, 'Enregistrement du cadrage Ratio')
+        if confirm.exec() != QDialog.DialogCode.Accepted or not confirm.choice:
+            return
+        if self.current_pixmap is not dialog.canvas.pixmap:
+            QMessageBox.warning(dialog, 'Enregistrement impossible', 'L’image affichée a changé. Rouvrez l’outil Ratio.')
+            dialog.reject()
+            return
+        overwrite = confirm.choice == 'overwrite'
+        source = Path(self.image_list[self.current_index])
+        dest = source
+        if not overwrite:
+            width, height = dialog.ratio.currentData()
+            suffix = '.png' if source.suffix.lower() == '.ico' else source.suffix
+            dest = get_unique_destination_path(source.parent, f'{source.stem}_ratio_{width}x{height}{suffix}')
+        frame = dialog.canvas.crop
+        try:
+            saved_path = crop_image(source, (frame.left(), frame.top(), frame.right(), frame.bottom()),
+                                    destination_path=dest, overwrite=overwrite, output_size=dialog.canvas.output_size(),
+                                    rotation_degrees=self.rotation_degrees, horizontal_mirror=self.horizontal_mirror)
+        except Exception as error:
+            QMessageBox.warning(dialog, 'Enregistrement impossible', str(error))
+            return
+        dialog.accept()
+        if not overwrite:
+            self.image_list.insert(self.current_index + 1, str(saved_path))
+            self.current_index += 1
+        self.load_current_image()
+        self.image_modified.emit(str(saved_path))
+
     def rotate_image(self, angle: int = -90):
         """Rotates the displayed image by angle degrees (-90 for Left, 90 for Right)."""
         if not self.current_pixmap or self.current_pixmap.isNull():
@@ -1154,6 +1199,11 @@ class FullscreenImageViewer(QWidget):
 
     def keyPressEvent(self, event):
         key = event.key()
+        if key == Qt.Key.Key_A and not event.modifiers():
+            if not event.isAutoRepeat():
+                self.open_ratio()
+            event.accept()
+            return
         if key == Qt.Key.Key_S and not event.modifiers():
             if not event.isAutoRepeat():
                 self.search_current_image()
@@ -1366,6 +1416,7 @@ class FullscreenImageViewer(QWidget):
             for label, action in [('Précédente ←', self.prev_image), ('Suivante →', self.next_image),
                                   ('Zoom +', self.zoom_in), ('Zoom −', self.zoom_out),
                                   ('Ajuster (0)', self.fit_to_screen), ('Recadrer (X)', self.toggle_crop_mode),
+                                  ('Ratio (A)', self.open_ratio),
                                   ('Fermer (Échap)', self.close_fullscreen)]:
                 menu.addAction(label).triggered.connect(action)
             from PyQt6.QtGui import QCursor
