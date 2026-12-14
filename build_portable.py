@@ -68,6 +68,7 @@ def build(publish=True, include_settings=True):
     shutil.copytree(work / "dist" / "TABaTAB Cash", target)
     candidates = list(root.glob('XNViewTab_Portable*/data/settings.json'))
     candidates.extend(root.glob('TABaTAB_Cash_Portable*/data/settings.json'))
+    candidates.extend(LATEST_DIRECTORY.glob('TABaTAB_Cash_Portable*/data/settings.json'))
     candidates.append(root / 'data' / 'settings.json')
     candidates = [path for path in candidates if path.exists()]
     settings = max(candidates, key=lambda path: path.stat().st_mtime) if candidates else root / 'data' / 'settings.json'

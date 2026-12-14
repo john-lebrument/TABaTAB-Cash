@@ -1,15 +1,22 @@
 import os
+import re
 from pathlib import Path
 from threading import Event
 
-from PyQt6.QtCore import QAbstractListModel, QModelIndex, QObject, QRunnable, QSize, Qt, QThreadPool, pyqtSignal
-from PyQt6.QtGui import QIcon
+from PyQt6.QtCore import QAbstractListModel, QMimeData, QModelIndex, QObject, QRunnable, QSize, Qt, QThreadPool, QUrl, pyqtSignal
+from PyQt6.QtGui import QDrag, QIcon
 from PyQt6.QtWidgets import (
-    QComboBox, QHBoxLayout, QLabel, QListView, QPushButton, QStyle,
+    QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QInputDialog, QLabel, QListView, QMenu, QMessageBox,
+    QPushButton, QStyle,
     QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget,
 )
 
-from src.utils.filename_search import FilenameSearch
+from src.ui.drag_feedback import set_large_drag_cursors
+from src.ui.rename_dialog import rename_with_suggestion
+from src.utils.filename_search import FilenameSearch, filename_pattern
+from src.utils.file_ops import convert_image_format, is_image_file, rename_images, rotate_image_file, trash_image
+from src.utils.image_search import search_similar_images
+from src.utils.windows_integration import reveal_in_explorer
 
 
 class SearchResultsModel(QAbstractListModel):
@@ -20,6 +27,10 @@ class SearchResultsModel(QAbstractListModel):
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.paths)
+
+    def flags(self, index):
+        flags = super().flags(index)
+        return flags | Qt.ItemFlag.ItemIsDragEnabled if index.isValid() else flags
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if not index.isValid():
@@ -95,9 +106,51 @@ class FileSizes(QRunnable):
         self.signals.finished.emit(self)
 
 
+class SearchResultsView(QListView):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self._pending_internal_drop = None
+
+    def startDrag(self, supported_actions):
+        paths = [index.data(Qt.ItemDataRole.UserRole) for index in self.selectedIndexes()]
+        if not paths:
+            return
+        self._pending_internal_drop = None
+        drag = QDrag(self)
+        set_large_drag_cursors(drag)
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(path) for path in paths])
+        drag.setMimeData(mime)
+        QApplication.instance().setProperty('tabatab_drag_active', True)
+        try:
+            copy = QApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier
+            result = drag.exec(Qt.DropAction.CopyAction | Qt.DropAction.MoveAction,
+                               Qt.DropAction.CopyAction if copy else Qt.DropAction.MoveAction)
+        finally:
+            QApplication.instance().setProperty('tabatab_drag_active', False)
+        if self._pending_internal_drop:
+            self.parentWidget().transfer_requested.emit(*self._pending_internal_drop)
+            self._pending_internal_drop = None
+        elif result == Qt.DropAction.MoveAction:
+            self.parentWidget().update_paths({path: None for path in paths if not Path(path).exists()})
+
+    def keyPressEvent(self, event):
+        if self.currentIndex().isValid() and event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Enter, Qt.Key.Key_Return):
+            self.parentWidget()._open_image(self.currentIndex())
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class FilenameSearchTab(QWidget):
     open_image = pyqtSignal(list, str)
     open_folder = pyqtSignal(str)
+    transfer_requested = pyqtSignal(list, str, bool)
+    print_requested = pyqtSignal(str)
+    images_renamed = pyqtSignal(list)
+    images_converted = pyqtSignal(list)
+    image_modified = pyqtSignal(str)
+    image_deleted = pyqtSignal(str)
 
     def __init__(self, query, manager, size=150, parent=None):
         super().__init__(parent)
@@ -106,6 +159,7 @@ class FilenameSearchTab(QWidget):
         self.size_job = None
         self.sizes = None
         self.using_index = True
+        self.transfer_destinations = lambda: []
         layout = QVBoxLayout(self)
         tools = QHBoxLayout()
         self.status = QLabel(self)
@@ -136,11 +190,14 @@ class FilenameSearchTab(QWidget):
         layout.addLayout(tools)
 
         self.model = SearchResultsModel(self)
-        self.grid = QListView(self)
+        self.grid = SearchResultsView(self)
         self.grid.setModel(self.model)
         self.grid.setViewMode(QListView.ViewMode.IconMode)
         self.grid.setResizeMode(QListView.ResizeMode.Adjust)
         self.grid.setMovement(QListView.Movement.Static)
+        self.grid.setDragEnabled(True)
+        self.grid.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.grid.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
         self.grid.setLayoutMode(QListView.LayoutMode.Batched)
         self.grid.setUniformItemSizes(True)
         self.grid.setWordWrap(True)
@@ -150,7 +207,9 @@ class FilenameSearchTab(QWidget):
         self.grid.setItemDelegate(self.preview)
         self.grid.selectionModel().currentChanged.connect(
             lambda current, _: self.folder_button.setEnabled(current.isValid()))
-        self.grid.activated.connect(self._open_image)
+        self.grid.clicked.connect(self._clicked)
+        self.grid.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.grid.customContextMenuRequested.connect(self._context_menu)
         self.sort.currentIndexChanged.connect(self._sort_results)
         self.order.currentIndexChanged.connect(self._sort_results)
         layout.addWidget(self.grid)
@@ -233,7 +292,120 @@ class FilenameSearchTab(QWidget):
 
     def _open_image(self, index):
         if index.isValid():
-            self.open_image.emit(self.model.paths, self.model.paths[index.row()])
+            self.open_image.emit(list(self.model.paths), index.data(Qt.ItemDataRole.UserRole))
+
+    def _clicked(self, index):
+        if not QApplication.keyboardModifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
+            self._open_image(index)
+
+    def select_path(self, path):
+        row = self.model.rows.get(path)
+        if row is not None:
+            index = self.model.index(row, 0)
+            self.grid.setCurrentIndex(index)
+            self.grid.scrollTo(index)
+
+    def update_paths(self, changes):
+        paths = self.model.paths
+        if not changes or not any(path in changes for path in paths):
+            return
+        selected = self.grid.currentIndex().data(Qt.ItemDataRole.UserRole)
+        match = re.compile(filename_pattern(self.query), re.IGNORECASE).search
+        updated = []
+        for path in paths:
+            if path not in changes:
+                updated.append(path)
+                continue
+            new = changes[path]
+            if new and is_image_file(new) and match(Path(new).name):
+                updated.append(new)
+        if self.size_job is not None:
+            self.size_job.cancelled.set()
+            self.size_job = None
+        self.sizes = None
+        self.model.replace(list(dict.fromkeys(updated)))
+        self._sort_results()
+        self.select_path(changes.get(selected, selected))
+        self.status.setText(f'« {self.query} » — {len(updated)} image(s)')
+
+    def _context_menu(self, pos):
+        index = self.grid.indexAt(pos)
+        if not index.isValid():
+            return
+        path = index.data(Qt.ItemDataRole.UserRole)
+        self.grid.setCurrentIndex(index)
+        menu = QMenu(self.grid)
+        menu.addAction('Ouvrir en plein écran').triggered.connect(lambda: self._open_image(index))
+        menu.addAction('Imprimer… (Ctrl+P)').triggered.connect(lambda: self.print_requested.emit(path))
+        menu.addAction('Images similaires sur Yandex et Google Lens (S)').triggered.connect(lambda: search_similar_images(path))
+        menu.addSeparator()
+        targets = self.transfer_destinations()
+        if targets:
+            for label, copy in [('Copier vers un onglet', True), ('Déplacer vers un onglet', False)]:
+                submenu = menu.addMenu(label)
+                for title, folder in targets:
+                    submenu.addAction(title).triggered.connect(
+                        lambda checked=False, folder=folder, copy=copy:
+                        self.transfer_requested.emit([path], folder, copy))
+        menu.addAction('Ouvrir le dossier').triggered.connect(self._open_current_folder)
+        menu.addAction('Afficher dans l’explorateur Windows').triggered.connect(lambda: reveal_in_explorer(path))
+        for label, cut in [('Copier', False), ('Couper', True)]:
+            menu.addAction(label).triggered.connect(lambda checked=False, cut=cut: self._copy_path(path, cut))
+        menu.addAction('Renommer…').triggered.connect(lambda: self._rename(path))
+        rotation = menu.addMenu('Faire pivoter')
+        for label, degrees, mirror in [('Miroir horizontal', 0, True), ('90° vers la gauche', -90, False),
+                                       ('90° vers la droite', 90, False)]:
+            rotation.addAction(label).triggered.connect(
+                lambda checked=False, degrees=degrees, mirror=mirror: self._rotate(path, degrees, mirror))
+        conversion = menu.addMenu('Convertir…')
+        for extension in ('.jpg', '.png', '.webp', '.bmp'):
+            group = conversion.addMenu(extension[1:].upper())
+            for label, replace in [('Créer une copie', False), ('Remplacer le format initial', True)]:
+                group.addAction(label).triggered.connect(
+                    lambda checked=False, extension=extension, replace=replace: self._convert(path, extension, replace))
+        menu.addAction('Copier le chemin d’accès').triggered.connect(lambda: QApplication.clipboard().setText(path))
+        menu.addSeparator()
+        menu.addAction('Supprimer').triggered.connect(lambda: self._delete(path))
+        menu.exec(self.grid.viewport().mapToGlobal(pos))
+
+    def _rename(self, path):
+        name, accepted = QInputDialog.getText(self, 'Renommer', 'Nouveau nom (sans extension)', text=Path(path).stem)
+        if accepted:
+            try:
+                changes = rename_with_suggestion(self, [path], name, rename_images)
+                if changes:
+                    self.images_renamed.emit(changes)
+            except (OSError, ValueError) as error:
+                QMessageBox.warning(self, 'Renommage impossible', str(error))
+
+    def _rotate(self, path, degrees, mirror):
+        try:
+            self.image_modified.emit(str(rotate_image_file(path, degrees, mirror)))
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, 'Rotation impossible', str(error))
+
+    def _convert(self, path, extension, replace):
+        try:
+            destination = convert_image_format(path, extension, overwrite=replace)
+            self.images_converted.emit([(path, str(destination), replace)])
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, 'Conversion impossible', str(error))
+
+    def _delete(self, path):
+        if QMessageBox.question(self, 'Supprimer l’image', f'Supprimer « {Path(path).name} » ?') == QMessageBox.StandardButton.Yes:
+            try:
+                trash_image(path)
+                self.image_deleted.emit(path)
+            except OSError as error:
+                QMessageBox.warning(self, 'Suppression impossible', str(error))
+
+    def _copy_path(self, path, cut=False):
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(path)])
+        mime.setData('application/x-tabatab-cut', b'1' if cut else b'0')
+        mime.setData('application/x-qt-windows-mime;value="Preferred DropEffect"',
+                     (2 if cut else 1).to_bytes(4, 'little'))
+        QApplication.clipboard().setMimeData(mime)
 
     def _open_current_folder(self):
         path = self.grid.currentIndex().data(Qt.ItemDataRole.UserRole)

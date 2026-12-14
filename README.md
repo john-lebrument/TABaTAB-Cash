@@ -1,8 +1,15 @@
-# TABaTAB Cash — version 2.17
+# TABaTAB Cash — version 2.18
 
 Visionneuse et explorateur d’images Windows portable avec onglets, favoris, navigation plein écran et outils de retouche.
 
 **[Télécharger la dernière version Windows](https://github.com/john-lebrument/tabatab-cash/releases/latest)** · **[Historique des versions et nouveautés](CHANGELOG.md)**
+
+## Nouveautés 2.18
+
+- **Ratio (A)** : la molette zoome ou dézoome dans le cadre. Le menu montre la forme de chaque ratio. En dézoomant au-delà des bords de l’image, vous obtenez des bandes noires dans l’aperçu et dans le fichier enregistré.
+- **Imprimer (Ctrl+P)** : choisissez l’imprimante ou le PDF, le papier, l’orientation, les quatre marges, la taille et la position de l’image. L’aperçu suit la mise en page. Disponible depuis la grille et les deux visionneuses.
+- **Mises à jour** : le bouton de la barre de recherche affiche la version et interroge GitHub. Après accord, TABaTAB vérifie le ZIP avec son SHA-256, ferme la version portable, remplace ses fichiers dans le dossier actuel et redémarre avec le même dossier `data`. L’installation automatique est disponible à partir de la 2.18.
+- **Recherche** : un clic sur une miniature ouvre la visionneuse plein écran. Les flèches suivent le tri des résultats et Échap revient à la sélection. Glissez une miniature sur un onglet dossier ou utilisez les commandes de transfert du clic droit.
 
 ## Nouveautés 2.17
 
@@ -18,7 +25,7 @@ Visionneuse et explorateur d’images Windows portable avec onglets, favoris, na
 
 - **Rapport des doublons** : cliquer sur une miniature ouvre l’image dans une fenêtre dédiée. La coche verte désigne le fichier à conserver, les croix rouges désignent les copies à envoyer à la corbeille. Cliquer sur une ligne ou sur sa croix change le fichier à conserver dans ce groupe.
 - **Images redimensionnées** : si la recherche exacte du dossier courant ne trouve aucun doublon, relancer avec « Rechercher les images redimensionnées ». Ce second passage signale des images statiques de dimensions différentes et d’apparence très proche, avec des proportions similaires. Vérifier les aperçus avant la mise à la corbeille.
-- **Recherche d’images par nom** : saisir un nom ou un fragment dans le champ avec la loupe, ou utiliser `*` (plusieurs caractères ou aucun) et `?` (un caractère) dans un motif qui couvre le nom complet, extension comprise. Par exemple `IMG_*.jpg`. Entrée ou la loupe ouvre un onglet de résultats. Double-cliquer sur une image pour l’ouvrir. [Everything](https://www.voidtools.com/) doit être lancé pour profiter de son index et de sa vitesse sur les lecteurs indexés. Sans Everything, TABaTAB parcourt en arrière-plan les lecteurs locaux accessibles, ce qui peut prendre plus de temps.
+- **Recherche d’images par nom** : saisir un nom ou un fragment dans le champ avec la loupe, ou utiliser `*` (plusieurs caractères ou aucun) et `?` (un caractère) dans un motif qui couvre le nom complet, extension comprise. Par exemple `IMG_*.jpg`. Entrée ou la loupe ouvre un onglet de résultats. Cliquer sur une image pour l’ouvrir en plein écran. [Everything](https://www.voidtools.com/) doit être lancé pour profiter de son index et de sa vitesse sur les lecteurs indexés. Sans Everything, TABaTAB parcourt en arrière-plan les lecteurs locaux accessibles, ce qui peut prendre plus de temps.
 
 ## Nouveautés 2.14
 

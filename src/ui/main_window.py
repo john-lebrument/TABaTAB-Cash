@@ -1,6 +1,7 @@
 import os
+import sys
 from pathlib import Path
-from PyQt6.QtCore import QPoint, QSize, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import QPoint, QSize, Qt, QThreadPool, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
     QBrush,
@@ -34,7 +35,8 @@ from src.ui.styles import get_theme_stylesheet
 from src.utils.file_ops import is_image_file, is_media_file, is_browser_file, move_file, copy_file
 from src.utils.image_loader import ThumbnailManager
 from src.ui.drag_feedback import drop_action
-from src.version import APP_TITLE
+from src.version import APP_TITLE, APP_VERSION
+from src.utils.app_update import UpdateJob, find_update, launch_installer, stage_update
 from src.utils.windows_integration import configure_default_viewer
 
 
@@ -282,6 +284,9 @@ class MainWindow(QMainWindow):
         self.filename_search_button.setAccessibleName('Rechercher les images')
         self.filename_search_button.clicked.connect(self._search_filenames)
         search_layout.addWidget(self.filename_search_button)
+        self.update_button = QPushButton(f'v{APP_VERSION} · Rechercher des mises à jour', self)
+        self.update_button.clicked.connect(self._check_update)
+        search_layout.addWidget(self.update_button)
         filename_bar = QWidget(self)
         filename_bar.setLayout(search_layout)
         main_layout.addWidget(filename_bar)
@@ -342,6 +347,58 @@ class MainWindow(QMainWindow):
     def _get_theme_btn_text(self) -> str:
         return "☀️ Mode Clair" if self.current_theme == "dark" else "🌙 Mode Sombre"
 
+    def _update_job(self, action, callback, label):
+        self.update_button.setEnabled(False)
+        self.update_button.setText(label)
+        job = UpdateJob(action)
+        job.signals.finished.connect(callback)
+        QThreadPool.globalInstance().start(job)
+
+    def _reset_update_button(self):
+        self.update_button.setEnabled(True)
+        self.update_button.setText(f'v{APP_VERSION} · Rechercher des mises à jour')
+
+    def _check_update(self):
+        self._update_job(find_update, self._update_found, 'Recherche de mises à jour…')
+
+    def _update_found(self, release, error):
+        self._reset_update_button()
+        if error:
+            QMessageBox.warning(self, 'Mise à jour indisponible', error)
+            return
+        if release is None:
+            QMessageBox.information(self, 'TABaTAB Cash', f'La version {APP_VERSION} est à jour.')
+            return
+        version = release[0]
+        if not getattr(sys, 'frozen', False):
+            QMessageBox.information(self, 'Mise à jour disponible',
+                                    f'La version {version} est disponible sur GitHub. '
+                                    'L’installation automatique est réservée à la version Windows portable.')
+            return
+        if QMessageBox.question(self, 'Mise à jour disponible',
+                                f'Installer la version {version} à la place de la version {APP_VERSION} ?\n'
+                                'TABaTAB se fermera après le téléchargement et redémarrera. '
+                                'Vos données resteront dans le dossier actuel.') != QMessageBox.StandardButton.Yes:
+            return
+        for viewer in [self.fullscreen_viewer, *self.floating_viewers]:
+            if viewer and viewer.isVisible() and not viewer._confirm_rotation():
+                return
+        install_dir = Path(sys.executable).resolve().parent
+        self._update_job(lambda: stage_update(release, install_dir), self._update_staged, 'Téléchargement de la mise à jour…')
+
+    def _update_staged(self, stage, error):
+        self._reset_update_button()
+        if error:
+            QMessageBox.warning(self, 'Mise à jour impossible', error)
+            return
+        try:
+            launch_installer(stage, Path(sys.executable).resolve().parent)
+        except OSError as failure:
+            QMessageBox.warning(self, 'Mise à jour impossible', str(failure))
+            return
+        self.close()
+        QApplication.instance().quit()
+
     def _search_filenames(self):
         query = self.filename_query.text().strip()
         if not query:
@@ -354,6 +411,13 @@ class MainWindow(QMainWindow):
         self._next_tab_serial += 1
         tab.open_image.connect(self._open_search_image)
         tab.open_folder.connect(self.add_tab)
+        tab.print_requested.connect(self._print_path)
+        tab.transfer_requested.connect(self._execute_file_transfer)
+        tab.images_renamed.connect(self._on_images_renamed)
+        tab.images_converted.connect(self._on_images_converted)
+        tab.image_modified.connect(self._on_image_modified)
+        tab.image_deleted.connect(self._on_image_deleted)
+        tab.transfer_destinations = self._folder_tab_destinations
         label = query if len(query) <= 28 else query[:27] + '…'
         index = self.tab_widget.addTab(tab, 'Recherche ' + label)
         self.tab_widget.setTabToolTip(index, query)
@@ -362,9 +426,41 @@ class MainWindow(QMainWindow):
 
     def _open_search_image(self, paths, path):
         if Path(path).is_file():
-            self._on_request_floating(paths, path)
+            if self.fullscreen_viewer is not None and self.fullscreen_viewer.isVisible():
+                return
+            self._on_request_fullscreen(paths, path)
         else:
             QMessageBox.information(self, 'Image introuvable', path)
+
+    def _print_selection(self):
+        tab = self.tab_widget.currentWidget()
+        if isinstance(tab, FilenameSearchTab):
+            path = tab.grid.currentIndex().data(Qt.ItemDataRole.UserRole)
+        elif isinstance(tab, BrowserTabWidget):
+            item = tab.thumb_view.currentItem()
+            path = item.data(Qt.ItemDataRole.UserRole) if item else None
+        else:
+            path = None
+        if path and is_image_file(path):
+            self._print_path(path)
+        else:
+            self.status_bar.showMessage('Sélectionnez une image à imprimer.', 3500)
+
+    def _folder_tab_destinations(self):
+        return [(self.tab_widget.tabText(index), tab.current_folder)
+                for index in range(self.tab_widget.count())
+                if isinstance(tab := self.tab_widget.widget(index), BrowserTabWidget)]
+
+    def _print_path(self, path):
+        from src.ui.fullscreen_viewer import load_image_pixmap
+        from src.ui.print_dialog import ImagePrintDialog
+        pixmap = load_image_pixmap(path)
+        if pixmap.isNull():
+            QMessageBox.warning(self, 'Impression impossible', 'Impossible de lire cette image.')
+            return
+        dialog = ImagePrintDialog(pixmap, self)
+        dialog.exec()
+        dialog.deleteLater()
 
     def toggle_theme(self):
         """Toggles between dark and light themes and persists choice."""
@@ -374,6 +470,8 @@ class MainWindow(QMainWindow):
         self.config.set("theme", self.current_theme)
 
     def _init_shortcuts(self):
+        printer = QShortcut(QKeySequence.StandardKey.Print, self)
+        printer.activated.connect(self._print_selection)
         # Ctrl+T: New Tab
         sc_new_tab = QShortcut(QKeySequence("Ctrl+T"), self)
         sc_new_tab.activated.connect(self.add_new_tab)
@@ -547,7 +645,7 @@ class MainWindow(QMainWindow):
                 self.status_bar.showMessage(f"{current.current_folder} — {total_count} image(s)")
 
     def _on_request_fullscreen(self, all_images: list, current_image: str):
-        self._fullscreen_origin = self.get_current_tab_widget()
+        self._fullscreen_origin = self.tab_widget.currentWidget()
         if self.fullscreen_viewer is None:
             from src.ui.fullscreen_viewer import FullscreenImageViewer
             self.fullscreen_viewer = FullscreenImageViewer()
@@ -557,6 +655,8 @@ class MainWindow(QMainWindow):
             self.fullscreen_viewer.floating_requested.connect(self._on_request_floating)
             self.fullscreen_viewer.image_restored.connect(self._on_image_restored)
             self.fullscreen_viewer.viewer_closed.connect(self._on_viewer_closed)
+            self.fullscreen_viewer.transfer_destinations = self._folder_tab_destinations
+            self.fullscreen_viewer.transfer_requested.connect(self._execute_file_transfer)
         self.fullscreen_viewer.show_images(all_images, current_image, screen=self.screen())
 
     def open_external_image(self, path):
@@ -585,6 +685,8 @@ class MainWindow(QMainWindow):
         viewer.image_deleted.connect(self._on_image_deleted)
         viewer.image_restored.connect(self._on_image_restored)
         viewer.floating_requested.connect(self._on_request_floating)
+        viewer.transfer_destinations = self._folder_tab_destinations
+        viewer.transfer_requested.connect(self._execute_file_transfer)
         source = self.sender()
         screen = source.screen() if isinstance(source, QWidget) else self.screen()
         viewer.show_images(all_images, current_image, screen=screen)
@@ -595,6 +697,12 @@ class MainWindow(QMainWindow):
         tab = getattr(self, '_fullscreen_origin', None)
         if tab is not None and self.tab_widget.indexOf(tab) >= 0 and path:
             self.tab_widget.setCurrentWidget(tab)
+            if isinstance(tab, FilenameSearchTab):
+                tab.select_path(path)
+                tab.grid.setFocus()
+                return
+            if not isinstance(tab, BrowserTabWidget):
+                return
             if Path(tab.current_folder) != Path(path).parent:
                 tab.navigate_to(str(Path(path).parent))
             tab.thumb_view.select_path(path)
@@ -694,9 +802,11 @@ class MainWindow(QMainWindow):
             tab = self.tab_widget.widget(i)
             if isinstance(tab, BrowserTabWidget) and Path(tab.current_folder) in folders:
                 tab.refresh()
+            elif isinstance(tab, FilenameSearchTab):
+                tab.update_paths({str(old): str(new) for old, new in mapping.items()})
         for viewer in [self.fullscreen_viewer, *self.floating_viewers]:
             if viewer and any(Path(p) in mapping for p in viewer.image_list):
-                viewer.image_list = [mapping.get(Path(p), p) for p in viewer.image_list]
+                viewer.image_list = [str(mapping.get(Path(p), p)) for p in viewer.image_list]
                 viewer.load_current_image()
 
     def _on_image_restored(self, path):
@@ -714,6 +824,8 @@ class MainWindow(QMainWindow):
             tab = self.tab_widget.widget(i)
             if isinstance(tab, BrowserTabWidget) and Path(tab.current_folder) == Path(path).parent:
                 tab.refresh()
+            elif isinstance(tab, FilenameSearchTab):
+                tab.update_paths({str(path): None})
         for viewer in [self.fullscreen_viewer, *list(self.floating_viewers)]:
             if viewer is not None:
                 viewer.remove_image(path)
@@ -721,9 +833,13 @@ class MainWindow(QMainWindow):
 
     def _on_image_modified(self, modified_path: str):
         self.thumbnail_manager.cache.invalidate(modified_path)
-        current = self.get_current_tab_widget()
-        if current:
-            current.refresh()
+        for index in range(self.tab_widget.count()):
+            tab = self.tab_widget.widget(index)
+            if isinstance(tab, BrowserTabWidget) and Path(tab.current_folder) == Path(modified_path).parent:
+                tab.refresh()
+            elif isinstance(tab, FilenameSearchTab):
+                tab.preview.failed.discard(modified_path)
+                tab.grid.viewport().update()
         self.status_bar.showMessage(f"Image enregistrée : {Path(modified_path).name}", 5000)
 
     # File Operations between Tabs / Folders
@@ -746,6 +862,7 @@ class MainWindow(QMainWindow):
         action_name = "copiée(s)" if is_copy else "déplacée(s)"
         count = 0
         destinations = []
+        moved = {}
 
         for src in file_paths:
             src_p = Path(src)
@@ -760,6 +877,8 @@ class MainWindow(QMainWindow):
                     destination = move_file(src_p, target_path)
                     if is_folder:
                         self._on_folder_relocated(str(src_p), str(destination))
+                    else:
+                        moved[str(src_p)] = str(destination)
                 count += 1
                 destinations.append(str(destination))
             except Exception as e:
@@ -767,6 +886,8 @@ class MainWindow(QMainWindow):
                     self, "Erreur de transfert", f"Impossible de traiter {src_p.name} :\n{e}"
                 )
 
+        if moved:
+            self._refresh_changed_paths([(old, new, True) for old, new in moved.items()])
         for i in range(self.tab_widget.count()):
             tab = self.tab_widget.widget(i)
             if isinstance(tab, BrowserTabWidget):

@@ -1,3 +1,3 @@
 APP_NAME = 'TABaTAB Cash'
-APP_VERSION = '2.17'
+APP_VERSION = '2.18'
 APP_TITLE = f'{APP_NAME} — version {APP_VERSION}'

@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
     QDialog,
     QInputDialog,
     QComboBox,
+    QMenu,
     QGraphicsPixmapItem,
     QGraphicsScene,
     QGraphicsView,
@@ -35,6 +36,7 @@ from src.ui.crop_overlay import CropOverlayItem
 from src.utils.file_ops import crop_image, get_unique_destination_path, trash_image, restore_last_deleted, rename_images
 from src.ui.rename_dialog import rename_with_suggestion
 from src.ui.ratio_dialog import RatioDialog
+from src.ui.print_dialog import ImagePrintDialog
 from src.ui.blur_tool import BlurSelection, blurred_regions, save_blurs
 from src.ui.metadata_panel import MetadataPanel
 from src.utils.windows_integration import reveal_in_explorer
@@ -42,6 +44,24 @@ from src.utils.image_search import search_similar_images
 from PIL import Image, ImageOps
 import pillow_heif
 pillow_heif.register_heif_opener()
+
+
+def load_image_pixmap(file_path):
+    if Path(file_path).suffix.lower() in {'.heic', '.heif'}:
+        try:
+            with Image.open(file_path) as opened:
+                decoded = ImageOps.exif_transpose(opened).convert('RGBA')
+                image = QImage(decoded.tobytes(), decoded.width, decoded.height,
+                               decoded.width * 4, QImage.Format.Format_RGBA8888).copy()
+        except Exception:
+            return QPixmap()
+    else:
+        reader = QImageReader(file_path)
+        reader.setAutoTransform(True)
+        image = reader.read()
+    pixmap = QPixmap.fromImage(image)
+    pixmap.setDevicePixelRatio(1.0)
+    return pixmap
 
 
 class WindowMoveHandle(QLabel):
@@ -223,6 +243,7 @@ class FullscreenImageViewer(QWidget):
     image_restored = pyqtSignal(str)
     viewer_closed = pyqtSignal(str)
     floating_requested = pyqtSignal(list, str)
+    transfer_requested = pyqtSignal(list, str, bool)
     navigate_requested = pyqtSignal(int)  # -1 for prev, +1 for next
 
     def __init__(self, parent=None, floating=False):
@@ -233,6 +254,7 @@ class FullscreenImageViewer(QWidget):
             flags |= Qt.WindowType.WindowMinimizeButtonHint
         super().__init__(None if floating else parent, flags)
         self.floating = floating
+        self.transfer_destinations = lambda: []
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, floating)
         if floating:
             self.setMinimumSize(64, 64)
@@ -393,6 +415,19 @@ class FullscreenImageViewer(QWidget):
         self.btn_ratio = QPushButton('Ratio (A)', self.hud)
         self.btn_ratio.clicked.connect(self.open_ratio)
         hud_layout.addWidget(self.btn_ratio)
+        edit_layout = QHBoxLayout()
+        hud_stack.addLayout(edit_layout)
+        edit_layout.addStretch()
+        self.btn_print = QPushButton('Imprimer…', self.hud)
+        self.btn_print.setToolTip('Imprimer (Ctrl+P)')
+        self.btn_print.clicked.connect(self.print_image)
+        edit_layout.addWidget(self.btn_print)
+        self.btn_transfer = QPushButton('Vers un onglet…', self.hud)
+        self.btn_transfer.setMenu(QMenu(self.btn_transfer))
+        self.btn_transfer.menu().aboutToShow.connect(
+            lambda: self._populate_transfer_menu(self.btn_transfer.menu()))
+        edit_layout.addWidget(self.btn_transfer)
+        edit_layout.addStretch()
         self.btn_blur = QPushButton('Flouter (F)', self.hud)
         self.btn_blur.clicked.connect(self.start_blur)
         hud_layout.addWidget(self.btn_blur)
@@ -625,23 +660,7 @@ class FullscreenImageViewer(QWidget):
         self.btn_save_rot.hide()
         self._update_counter()
 
-        image = None
-        if Path(file_path).suffix.lower() in {'.heic', '.heif'}:
-            try:
-                with Image.open(file_path) as opened:
-                    decoded = ImageOps.exif_transpose(opened).convert('RGBA')
-                    image = QImage(decoded.tobytes(), decoded.width, decoded.height,
-                                   decoded.width * 4, QImage.Format.Format_RGBA8888).copy()
-            except Exception:
-                image = None
-        else:
-            reader = QImageReader(file_path)
-            reader.setAutoTransform(True)
-            image = reader.read()
-        self.current_pixmap = QPixmap.fromImage(image) if image is not None else QPixmap()
-        # A photograph named @2x is still an image at its encoded pixel size,
-        # not a high-DPI UI asset with an implicit half-size bounding rectangle.
-        self.current_pixmap.setDevicePixelRatio(1.0)
+        self.current_pixmap = load_image_pixmap(file_path)
         if self.current_pixmap.isNull():
             return
 
@@ -1067,6 +1086,29 @@ class FullscreenImageViewer(QWidget):
             except Exception as e:
                 QMessageBox.critical(self, "Erreur", f"Impossible de recadrer l'image :\n{e}")
 
+    def print_image(self):
+        if self.current_pixmap and not self.current_pixmap.isNull():
+            dialog = ImagePrintDialog(self.current_pixmap, self)
+            dialog.exec()
+            dialog.deleteLater()
+
+    def _populate_transfer_menu(self, menu):
+        menu.clear()
+        destinations = self.transfer_destinations()
+        if not destinations or not 0 <= self.current_index < len(self.image_list):
+            menu.addAction('Aucun onglet de destination').setEnabled(False)
+            return
+        path = self.image_list[self.current_index]
+        for label, copy in [('Copier vers', True), ('Déplacer vers', False)]:
+            action_menu = menu.addMenu(label)
+            for title, folder in destinations:
+                action_menu.addAction(title).triggered.connect(
+                    lambda checked=False, folder=folder, copy=copy: self._transfer_image(path, folder, copy))
+
+    def _transfer_image(self, path, folder, copy):
+        if self._confirm_rotation():
+            self.transfer_requested.emit([path], folder, copy)
+
     def open_ratio(self):
         if not self.current_pixmap or not 0 <= self.current_index < len(self.image_list):
             return
@@ -1097,6 +1139,7 @@ class FullscreenImageViewer(QWidget):
         try:
             saved_path = crop_image(source, (frame.left(), frame.top(), frame.right(), frame.bottom()),
                                     destination_path=dest, overwrite=overwrite, output_size=dialog.canvas.output_size(),
+                                    black_padding=True,
                                     rotation_degrees=self.rotation_degrees, horizontal_mirror=self.horizontal_mirror)
         except Exception as error:
             QMessageBox.warning(dialog, 'Enregistrement impossible', str(error))
@@ -1199,6 +1242,11 @@ class FullscreenImageViewer(QWidget):
 
     def keyPressEvent(self, event):
         key = event.key()
+        if event.matches(QKeySequence.StandardKey.Print):
+            if not event.isAutoRepeat():
+                self.print_image()
+            event.accept()
+            return
         if key == Qt.Key.Key_A and not event.modifiers():
             if not event.isAutoRepeat():
                 self.open_ratio()
@@ -1408,7 +1456,6 @@ class FullscreenImageViewer(QWidget):
     def _show_hud(self):
         if self.floating and self.width() < self.hud.sizeHint().width() + 20:
             # Keep every control accessible in small borderless image windows.
-            from PyQt6.QtWidgets import QMenu
             menu = QMenu(self)
             menu.addAction(self.lbl_zoom.text()).setEnabled(False)
             menu.addAction('Images similaires sur Yandex et Google Lens (S)').triggered.connect(self.search_current_image)
@@ -1417,8 +1464,10 @@ class FullscreenImageViewer(QWidget):
                                   ('Zoom +', self.zoom_in), ('Zoom −', self.zoom_out),
                                   ('Ajuster (0)', self.fit_to_screen), ('Recadrer (X)', self.toggle_crop_mode),
                                   ('Ratio (A)', self.open_ratio),
+                                  ('Imprimer… (Ctrl+P)', self.print_image),
                                   ('Fermer (Échap)', self.close_fullscreen)]:
                 menu.addAction(label).triggered.connect(action)
+            self._populate_transfer_menu(menu.addMenu('Vers un onglet…'))
             from PyQt6.QtGui import QCursor
             menu.exec(QCursor.pos())
             return

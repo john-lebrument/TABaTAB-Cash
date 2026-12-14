@@ -328,6 +328,7 @@ def crop_image(
     horizontal_mirror: bool = False,
     *,
     output_size: tuple[int, int] | None = None,
+    black_padding: bool = False,
 ) -> Path:
     """
     Crop the source after orientation, mirroring and rotation.
@@ -355,9 +356,19 @@ def crop_image(
         img_format = img.format or "JPEG"
         left, top, right, bottom = crop_box
         if output_size is not None:
-            if not (0 <= left < right <= transposed.width and 0 <= top < bottom <= transposed.height):
+            inside = 0 <= left < right <= transposed.width and 0 <= top < bottom <= transposed.height
+            if not inside and black_padding:
+                # EXTENT samples directly into the output instead of allocating a huge padded source.
+                alpha = 'A' in transposed.getbands() or 'transparency' in transposed.info
+                mode = 'RGBA' if alpha else 'RGB'
+                black = (0, 0, 0, 255) if alpha else (0, 0, 0)
+                cropped = transposed.convert(mode).transform(
+                    output_size, Image.Transform.EXTENT, crop_box, Image.Resampling.BICUBIC,
+                    fillcolor=black,
+                )
+            elif not inside:
                 raise ValueError('Le cadre dépasse les dimensions de l’image source.')
-            if output_size == (right - left, bottom - top):
+            elif output_size == (right - left, bottom - top):
                 cropped = transposed.crop(crop_box)
             else:
                 # Export even a tiny source at the exact requested proportions.

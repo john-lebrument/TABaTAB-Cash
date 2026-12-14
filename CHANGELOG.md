@@ -1,5 +1,12 @@
 # Historique des versions
 
+## 2.18
+
+- **Ratio (A)** : la molette zoome ou dézoome dans le cadre. Le menu montre la forme de chaque ratio. En dézoomant au-delà des bords de l’image, vous obtenez des bandes noires dans l’aperçu et dans le fichier enregistré.
+- **Imprimer (Ctrl+P)** : choisissez l’imprimante ou le PDF, le papier, l’orientation, les quatre marges, la taille et la position de l’image. L’aperçu suit la mise en page. Disponible depuis la grille et les deux visionneuses.
+- **Mises à jour** : le bouton de la barre de recherche affiche la version et interroge GitHub. Après accord, TABaTAB vérifie le ZIP avec son SHA-256, ferme la version portable, remplace ses fichiers dans le dossier actuel et redémarre avec le même dossier `data`. L’installation automatique est disponible à partir de la 2.18.
+- **Recherche** : un clic sur une miniature ouvre la visionneuse plein écran. Les flèches suivent le tri des résultats et Échap revient à la sélection. Glissez une miniature sur un onglet dossier ou utilisez les commandes de transfert du clic droit.
+
 ## 2.17
 
 - **Outil Ratio (A)** dans la visionneuse en plein écran et dans les fenêtres flottantes B. Choisissez 1:1, 3:4, 2:3, 9:16, 4:3, 3:2, 16:9 ou 21:9. Le cadre reste fixe quand vous zoomez avec + et − (clavier ou pavé numérique) ou faites glisser l’image à la souris.

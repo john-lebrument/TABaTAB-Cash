@@ -1,12 +1,24 @@
 import math
 
-from PyQt6.QtCore import QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PyQt6.QtCore import QRectF, QSize, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 
 RATIOS = ((1, 1), (3, 4), (2, 3), (9, 16), (4, 3), (3, 2), (16, 9), (21, 9))
 ZOOM_STEP = 1.15
+
+
+def ratio_icon(width, height, color):
+    pixmap = QPixmap(26, 22)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    scale = min(22 / width, 18 / height)
+    w, h = width * scale, height * scale
+    with QPainter(pixmap) as painter:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(color, 1.5))
+        painter.drawRect(QRectF((26 - w) / 2, (22 - h) / 2, w, h))
+    return QIcon(pixmap)
 
 
 class RatioCanvas(QWidget):
@@ -35,25 +47,35 @@ class RatioCanvas(QWidget):
         whole_units = int(units)
         if self.max_units >= 1:
             units = max(1, whole_units)
-        width = min(self.bounds.width(), self.units[0] * units)
-        height = min(self.bounds.height(), self.units[1] * units)
-        x = center.x() - width / 2
-        y = center.y() - height / 2
-        if self.max_units >= 1:
-            x, y = round(x), round(y)
-        x = min(max(0, x), self.bounds.width() - width)
-        y = min(max(0, y), self.bounds.height() - height)
+        width, height = (unit * units for unit in self.units)
+
+        def place(midpoint, extent, source):
+            position = midpoint - extent / 2
+            if self.max_units >= 1:
+                position = round(position)
+            # Keep the smaller of the frame and the image inside the other.
+            low, high = sorted((0, source - extent))
+            return min(max(low, position), high)
+
+        x = place(center.x(), width, self.bounds.width())
+        y = place(center.y(), height, self.bounds.height())
         self.crop = QRectF(x, y, width, height)
         self.changed.emit()
         self.update()
 
     def output_size(self):
-        units = max(1, round(self.crop.width() / self.units[0]))
+        units = max(1, min(int(self.max_units), round(self.crop.width() / self.units[0])))
         return tuple(unit * units for unit in self.units)
 
     def zoom(self, factor):
-        self.zoom_factor = min(max(1, self.max_units), max(1, self.zoom_factor * factor))
+        self.zoom_factor = min(max(1, self.max_units), max(0.001, self.zoom_factor * factor))
         self._place_crop(self.crop.center())
+
+    def wheelEvent(self, event):
+        steps = event.angleDelta().y() / 120 or event.pixelDelta().y() / 40
+        if steps:
+            self.zoom(ZOOM_STEP ** steps)
+        event.accept()
 
     def frame(self):
         available = QRectF(self.rect()).adjusted(20, 20, -20, -20)
@@ -67,6 +89,7 @@ class RatioCanvas(QWidget):
         painter.fillRect(self.rect(), QColor('#171717'))
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         frame = self.frame()
+        painter.fillRect(frame, Qt.GlobalColor.black)
         scale = frame.width() / self.crop.width()
         image_rect = QRectF(frame.x() - self.crop.x() * scale, frame.y() - self.crop.y() * scale,
                            self.bounds.width() * scale, self.bounds.height() * scale)
@@ -121,7 +144,9 @@ class RatioDialog(QDialog):
         self.ratio = QComboBox(self)
         label.setBuddy(self.ratio)
         for width, height in RATIOS:
-            self.ratio.addItem(f'{width}:{height}', (width, height))
+            icon = ratio_icon(width, height, self.ratio.palette().buttonText().color())
+            self.ratio.addItem(icon, f'{width}:{height}', (width, height))
+        self.ratio.setIconSize(QSize(26, 22))
         self.ratio.currentIndexChanged.connect(self._change_ratio)
         controls.addWidget(self.ratio)
         for text, description, factor in [('−', 'Dézoomer (−)', 1 / ZOOM_STEP), ('+', 'Zoomer (+)', ZOOM_STEP)]:

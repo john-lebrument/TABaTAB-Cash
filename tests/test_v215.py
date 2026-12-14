@@ -89,6 +89,6 @@ class FeaturesV215(unittest.TestCase):
             job.signals.finished.emit(paths, False, '')
         self.assertEqual(tab.model.rowCount(), 1)
         self.assertEqual(tab.model.index(0, 0).data(), Path(match).name)
-        with patch.object(self.window, '_on_request_floating') as open_image:
-            tab.grid.activated.emit(tab.model.index(0, 0))
+        with patch.object(self.window, '_on_request_fullscreen') as open_image:
+            tab._open_image(tab.model.index(0, 0))
         open_image.assert_called_once_with(paths, str(match))
