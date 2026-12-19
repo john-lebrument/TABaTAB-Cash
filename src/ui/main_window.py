@@ -38,6 +38,7 @@ from src.ui.drag_feedback import drop_action
 from src.version import APP_TITLE, APP_VERSION
 from src.utils.app_update import UpdateJob, find_update, launch_installer, stage_update
 from src.utils.windows_integration import configure_default_viewer
+from src.utils.operation_history import history
 
 
 class DragDropTabBar(QTabBar):
@@ -260,6 +261,7 @@ class MainWindow(QMainWindow):
 
         self._init_ui()
         self._init_shortcuts()
+        history.undone.connect(self._on_history_undo)
         # Paint the window before restoring folders and initializing their views.
         QTimer.singleShot(0, self._load_saved_tabs)
 
@@ -284,6 +286,9 @@ class MainWindow(QMainWindow):
         self.filename_search_button.setAccessibleName('Rechercher les images')
         self.filename_search_button.clicked.connect(self._search_filenames)
         search_layout.addWidget(self.filename_search_button)
+        self.history_button = QPushButton('Historique…', self)
+        self.history_button.clicked.connect(self._show_history)
+        search_layout.addWidget(self.history_button)
         self.update_button = QPushButton(f'v{APP_VERSION} · Rechercher des mises à jour', self)
         self.update_button.clicked.connect(self._check_update)
         search_layout.addWidget(self.update_button)
@@ -407,6 +412,9 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, 'Recherche d’images', 'Saisissez un nom de fichier, avec * ou ? si nécessaire.')
             return
         tab = FilenameSearchTab(query, self.thumbnail_manager, self.config.get('thumbnail_size', 150), self)
+        self._add_search_tab(tab, 'Recherche ' + query)
+
+    def _add_search_tab(self, tab, title):
         tab.creation_serial = self._next_tab_serial
         self._next_tab_serial += 1
         tab.open_image.connect(self._open_search_image)
@@ -417,12 +425,56 @@ class MainWindow(QMainWindow):
         tab.images_converted.connect(self._on_images_converted)
         tab.image_modified.connect(self._on_image_modified)
         tab.image_deleted.connect(self._on_image_deleted)
+        tab.visual_search_requested.connect(self._open_visual_search)
         tab.transfer_destinations = self._folder_tab_destinations
-        label = query if len(query) <= 28 else query[:27] + '…'
-        index = self.tab_widget.addTab(tab, 'Recherche ' + label)
-        self.tab_widget.setTabToolTip(index, query)
+        label = title if len(title) <= 38 else title[:37] + '…'
+        index = self.tab_widget.addTab(tab, label)
+        self.tab_widget.setTabToolTip(index, title)
         self.tab_widget.setCurrentWidget(tab)
         tab.refresh()
+
+    def _open_visual_search(self, path):
+        from src.ui.visual_search_tab import VisualSearchScope, VisualSearchTab
+        parent = QApplication.activeWindow() or self
+        dialog = VisualSearchScope(path, parent, self.config.get('custom_favorites', []))
+        if not dialog.exec():
+            dialog.deleteLater()
+            return
+        roots, recursive, minimum = dialog.roots, dialog.recursive.isChecked(), dialog.minimum.value()
+        dialog.deleteLater()
+        if self.fullscreen_viewer is not None and self.fullscreen_viewer.isVisible():
+            self.fullscreen_viewer.close_fullscreen()
+            if self.fullscreen_viewer.isVisible():
+                return
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()
+        tab = VisualSearchTab(path, roots, recursive, minimum, self.thumbnail_manager,
+                              self.config.get('thumbnail_size', 150), self)
+        self._add_search_tab(tab, 'Similaires : ' + Path(path).name)
+
+    def _show_history(self):
+        from src.ui.history_dialog import HistoryDialog
+        dialog = HistoryDialog(self)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _on_history_undo(self, result):
+        if result.kind == 'relocated':
+            if result.folder:
+                self._on_folder_relocated(result.previous, result.current)
+            else:
+                self._refresh_changed_paths([(result.previous, result.current, True)])
+        elif result.kind == 'removed':
+            self._on_image_deleted(result.previous)
+        elif result.kind == 'restored':
+            self._on_image_restored(result.current)
+        elif result.kind == 'modified':
+            self._on_image_modified(result.current)
+        self.status_bar.showMessage('Dernière opération annulée', 3000)
 
     def _open_search_image(self, paths, path):
         if Path(path).is_file():
@@ -531,6 +583,8 @@ class MainWindow(QMainWindow):
         tab.thumb_view.selection_changed_info.connect(self._on_selection_info)
         tab.thumb_view.image_deleted.connect(self._on_image_deleted)
         tab.thumb_view.image_restored.connect(self._on_image_restored)
+        tab.thumb_view.image_modified.connect(self._on_image_modified)
+        tab.thumb_view.visual_search_requested.connect(self._open_visual_search)
         tab.thumb_view.images_renamed.connect(self._on_images_renamed)
         tab.thumb_view.folder_renamed.connect(self._on_folder_relocated)
         tab.folder_renamed.connect(self._on_folder_relocated)
@@ -657,6 +711,7 @@ class MainWindow(QMainWindow):
             self.fullscreen_viewer.viewer_closed.connect(self._on_viewer_closed)
             self.fullscreen_viewer.transfer_destinations = self._folder_tab_destinations
             self.fullscreen_viewer.transfer_requested.connect(self._execute_file_transfer)
+            self.fullscreen_viewer.visual_search_requested.connect(self._open_visual_search)
         self.fullscreen_viewer.show_images(all_images, current_image, screen=self.screen())
 
     def open_external_image(self, path):
@@ -687,6 +742,7 @@ class MainWindow(QMainWindow):
         viewer.floating_requested.connect(self._on_request_floating)
         viewer.transfer_destinations = self._folder_tab_destinations
         viewer.transfer_requested.connect(self._execute_file_transfer)
+        viewer.visual_search_requested.connect(self._open_visual_search)
         source = self.sender()
         screen = source.screen() if isinstance(source, QWidget) else self.screen()
         viewer.show_images(all_images, current_image, screen=screen)

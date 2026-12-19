@@ -1,5 +1,5 @@
 from PyQt6.QtCore import QMarginsF, QRectF, Qt
-from PyQt6.QtGui import QPageLayout, QPageSize, QPainter, QPen
+from PyQt6.QtGui import QPageLayout, QPageSize, QPainter, QPen, QPixmap
 from PyQt6.QtPrintSupport import QPrinter, QPrinterInfo
 from PyQt6.QtWidgets import (
     QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
@@ -71,6 +71,11 @@ class ImagePrintDialog(QDialog):
         self.orientation.addItem('Paysage', QPageLayout.Orientation.Landscape)
         self.orientation.setCurrentIndex(int(pixmap.width() > pixmap.height()))
         form.addRow('Orientation', self.orientation)
+        self.color = QComboBox(self)
+        self.color.addItem('Couleur', QPrinter.ColorMode.Color)
+        self.color.addItem('Noir et blanc (niveaux de gris)', QPrinter.ColorMode.GrayScale)
+        form.addRow('Couleur', self.color)
+        self.gray_pixmap = None
         self.margins = []
         for label in ('Marge gauche', 'Marge haute', 'Marge droite', 'Marge basse'):
             margin = QDoubleSpinBox(self)
@@ -115,18 +120,26 @@ class ImagePrintDialog(QDialog):
         self.scale.valueChanged.connect(self.preview.update)
         self.horizontal.currentIndexChanged.connect(self.preview.update)
         self.vertical.currentIndexChanged.connect(self.preview.update)
+        self.color.currentIndexChanged.connect(self.preview.update)
         self._destination_changed()
 
     def printer(self):
         info = self.destination.currentData()
         if info is not None:
-            return QPrinter(info, QPrinter.PrinterMode.HighResolution)
-        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
-        printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+            printer = QPrinter(info, QPrinter.PrinterMode.HighResolution)
+        else:
+            printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+            printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+        printer.setColorMode(self.color.currentData())
         return printer
 
     def _destination_changed(self):
         info = self.destination.currentData()
+        modes = info.supportedColorModes() if info is not None else []
+        monochrome = bool(modes) and QPrinter.ColorMode.Color not in modes
+        self.color.model().item(0).setEnabled(not monochrome)
+        self.color.setCurrentIndex(1 if monochrome else 0)
+        self.color.setToolTip('Cette imprimante ne signale que le noir et blanc.' if monochrome else '')
         self.copies.setEnabled(info is not None)
         self.print_button.setText('Imprimer' if info is not None else 'Enregistrer…')
         default_page = info.defaultPageSize() if info is not None else QPageSize(QPageSize.PageSizeId.A4)
@@ -163,10 +176,21 @@ class ImagePrintDialog(QDialog):
         self.preview.update()
 
     def draw_image(self, painter, area):
-        target = image_rect(area, self.pixmap, self.scale.value() / 100,
+        pixmap = self.pixmap
+        if self.color.currentData() == QPrinter.ColorMode.GrayScale:
+            if self.gray_pixmap is None:
+                # Preserve alpha when converting the preview and PDF to grayscale.
+                from PIL.ImageQt import fromqimage, ImageQt
+                from PIL import ImageOps
+                image = fromqimage(pixmap.toImage()).convert('RGBA')
+                gray = ImageOps.grayscale(image).convert('RGBA')
+                gray.putalpha(image.getchannel('A'))
+                self.gray_pixmap = QPixmap.fromImage(ImageQt(gray))
+            pixmap = self.gray_pixmap
+        target = image_rect(area, pixmap, self.scale.value() / 100,
                             self.horizontal.currentIndex() / 2, self.vertical.currentIndex() / 2)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        painter.drawPixmap(target, self.pixmap, QRectF(self.pixmap.rect()))
+        painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
 
     def _print(self):
         printer = self.printer()

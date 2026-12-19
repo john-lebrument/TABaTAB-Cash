@@ -36,7 +36,7 @@ from PyQt6.QtWidgets import (
     QInputDialog,
 )
 
-from src.utils.file_ops import is_image_file, move_file, copy_file, convert_image_format, trash_image, restore_last_deleted
+from src.utils.file_ops import is_image_file, move_file, copy_file, convert_image_format, trash_image
 from src.utils.image_loader import ThumbnailManager
 from src.utils.file_ops import rename_images, rename_folder, rotate_image_file
 from src.ui.rename_dialog import rename_with_suggestion
@@ -95,6 +95,8 @@ class ThumbnailView(QListWidget):
     thumbnail_size_changed = pyqtSignal(int)
     history_back_requested = pyqtSignal()
     history_forward_requested = pyqtSignal()
+    visual_search_requested = pyqtSignal(str)
+    image_modified = pyqtSignal(str)
 
     def __init__(self, thumbnail_manager: ThumbnailManager, parent=None):
         super().__init__(parent)
@@ -291,6 +293,8 @@ class ThumbnailView(QListWidget):
                 if not image.save(str(destination), 'PNG'):
                     QMessageBox.warning(self, 'Collage impossible', "Impossible d'enregistrer l'image dans ce dossier.")
                 else:
+                    from src.utils.operation_history import history
+                    history.saved('Collage d’image', destination)
                     self.clipboard_image_saved.emit(str(destination))
             return
         paths = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()]
@@ -599,14 +603,15 @@ class ThumbnailView(QListWidget):
             event.accept()
             return
         if event.matches(QKeySequence.StandardKey.Undo):
-            try:
-                path = restore_last_deleted()
-                if path:
-                    self.setFolder(self.current_folder)
-                    self.select_path(path)
-                    self.image_restored.emit(path)
-            except OSError as error:
-                QMessageBox.warning(self, 'Restauration impossible', str(error))
+            from src.ui.history_dialog import undo_operation
+            result = undo_operation(self)
+            if result:
+                self.setFolder(self.current_folder)
+                if result.current:
+                    self.select_path(result.current)
+                if result.kind == 'restored':
+                    self.image_restored.emit(result.current)
+            event.accept()
             return
         if event.matches(QKeySequence.StandardKey.Copy):
             self.copy_selected()
@@ -802,6 +807,10 @@ class ThumbnailView(QListWidget):
         if not is_folder and is_image_file(file_path):
             menu.addAction('Images similaires sur Yandex et Google Lens (S)').triggered.connect(
                 lambda: search_similar_images(file_path))
+            menu.addAction('Images similaires sur le PC…').triggered.connect(
+                lambda: self.visual_search_requested.emit(file_path))
+            menu.addAction('Luminosité…').triggered.connect(lambda: self._brightness(file_path))
+            menu.addAction('Définir comme papier peint…').triggered.connect(lambda: self._wallpaper(file_path))
         menu.addAction('Nouveau dossier…').triggered.connect(self._create_folder)
         if not is_folder:
             menu.addAction('Copier (Ctrl+C)').triggered.connect(self.copy_selected)
@@ -894,6 +903,19 @@ class ThumbnailView(QListWidget):
         act_del.triggered.connect(self._delete_selected)
 
         menu.exec(self.mapToGlobal(pos))
+
+    def _brightness(self, path):
+        from src.ui.brightness_dialog import edit_brightness
+        saved = edit_brightness(path, self)
+        if saved:
+            self.thumbnail_manager.cache.invalidate(saved)
+            self.setFolder(self.current_folder)
+            self.select_path(saved)
+            self.image_modified.emit(saved)
+
+    def _wallpaper(self, path):
+        from src.ui.wallpaper_dialog import choose_wallpaper
+        choose_wallpaper(path, self)
 
     def _convert_images(self, file_paths: list[str], target_ext: str, overwrite: bool):
         """Converts selected images to the target format with overwrite or keep-both options."""

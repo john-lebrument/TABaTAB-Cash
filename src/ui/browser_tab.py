@@ -451,6 +451,11 @@ class FolderTree(QTreeView):
                 self.delete_requested.emit(self.model().filePath(self.currentIndex()))
             event.accept()
             return
+        if event.matches(QKeySequence.StandardKey.Undo):
+            from src.ui.history_dialog import undo_operation
+            undo_operation(self)
+            event.accept()
+            return
         super().keyPressEvent(event)
 
     def __init__(self, parent=None):

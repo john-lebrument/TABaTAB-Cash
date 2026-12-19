@@ -1,5 +1,13 @@
 # Historique des versions
 
+## 2.19
+
+- Recherche d’images similaires sur le PC par comparaison perceptuelle locale, avec dossiers ou lecteurs choisis, sous-dossiers optionnels, seuil en pourcentage, résultats avec miniatures et scores, annulation et navigation plein écran. Recherche de variantes redimensionnées, recadrées, recompressées ou en miroir, sans transfert externe.
+- Outil Luminosité avec aperçu en direct, réglage de −100 à +100 %, réinitialisation et enregistrement en copie ou remplacement de l’original. Accessible dans la grille, les résultats et les deux visionneuses.
+- Impression et PDF en couleur par défaut lorsque la destination le permet, choix des niveaux de gris et aperçu correspondant.
+- Historique de session et Ctrl+Z étendu aux déplacements, renommages, copies de fichiers, conversions, collages d’images, mises à la corbeille habituelles et retouches enregistrées. Sauvegardes temporaires avant remplacement, vérification des fichiers et des conflits avant annulation.
+- Définir une image comme papier peint du bureau Windows avec aperçu et six modes de positionnement (Remplir, Ajuster, Étirer, Mosaïque, Centrer et Étendre sur les écrans).
+
 ## 2.18
 
 - **Ratio (A)** : la molette zoome ou dézoome dans le cadre. Le menu montre la forme de chaque ratio. En dézoomant au-delà des bords de l’image, vous obtenez des bandes noires dans l’aperçu et dans le fichier enregistré.

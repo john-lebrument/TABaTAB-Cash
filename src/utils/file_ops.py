@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Optional
 from PIL import Image, ImageOps
 from PyQt6.QtCore import QFile
+from src.utils.operation_history import history, Operation, UndoResult, signature
 
 # Session undo cache also works on Windows volumes where Qt cannot return the
 # recycled file's path, or where a network share has no recycle bin.
@@ -17,7 +18,14 @@ _deleted_images = []
 def restore_last_deleted():
     if not _deleted_images:
         return None
-    original, backup, recycled = _deleted_images[-1]
+    record = _deleted_images[-1]
+    result = _restore_deleted(record)
+    history.discard(record[3])
+    return result.current
+
+
+def _restore_deleted(record):
+    original, backup, recycled, _ = record
     if original.exists():
         raise OSError("Le nom d'origine est déjà utilisé ; restauration annulée.")
     original.parent.mkdir(parents=True, exist_ok=True)
@@ -31,9 +39,12 @@ def restore_last_deleted():
                 pass
     else:
         shutil.copy2(backup, original)
-    backup.unlink(missing_ok=True)
-    _deleted_images.pop()
-    return str(original)
+    try:
+        backup.unlink(missing_ok=True)
+    except OSError:
+        pass
+    _deleted_images.remove(record)
+    return UndoResult('restored', '', str(original))
 
 SUPPORTED_IMAGE_EXTENSIONS = {
     ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp",
@@ -80,7 +91,10 @@ def trash_image(path: str | Path):
     recycled = Path(recycled_name) if isinstance(recycled_name, str) and recycled_name else None
     if recycled == path:
         recycled = None
-    _deleted_images.append((path, backup, recycled))
+    operation = Operation('Mise à la corbeille', str(path), lambda: _restore_deleted(record))
+    record = (path, backup, recycled, operation)
+    _deleted_images.append(record)
+    history.record(operation)
 
 
 def get_unique_destination_path(target_folder: Path, filename: str) -> Path:
@@ -130,7 +144,10 @@ def move_file(source_path: str | Path, target_folder: str | Path, overwrite: boo
 
     if source.is_dir() and dest.exists():
         raise FileExistsError('Le dossier de destination existe déjà.')
+    expected = signature(source) if not overwrite and source.is_file() else None
     shutil.move(str(source), str(dest))
+    if source != dest and not overwrite:
+        history.relocated('Déplacement', source, dest, expected)
     return dest
 
 
@@ -153,6 +170,8 @@ def copy_file(source_path: str | Path, target_folder: str | Path, overwrite: boo
         shutil.copytree(source, dest, symlinks=True)
     else:
         shutil.copy2(str(source), str(dest))
+        if not overwrite:
+            history.saved('Copie', dest)
     return dest
 
 
@@ -178,6 +197,7 @@ def rename_folder(path, name):
         raise FileExistsError('Un dossier ou un fichier porte déjà ce nom.')
     if source.name != destination.name:
         source.rename(destination)
+        history.relocated('Renommage du dossier', source, destination)
     return str(destination)
 
 
@@ -248,9 +268,22 @@ def convert_image_format(
         temp_dest = Path(temporary.name)
     try:
         img_to_save.save(temp_dest, format=save_format, **save_kwargs)
-        temp_dest.replace(dest)
         if overwrite and src.resolve() != dest.resolve():
-            src.unlink()
+            expected = signature(temp_dest)
+            backup = history.backup(src)
+            try:
+                temp_dest.replace(dest)
+                try:
+                    src.unlink()
+                except OSError:
+                    dest.unlink(missing_ok=True)
+                    raise
+            except OSError:
+                backup.unlink(missing_ok=True)
+                raise
+            history.converted(src, dest, backup, expected)
+        else:
+            history.commit_save('Conversion', temp_dest, dest)
     finally:
         temp_dest.unlink(missing_ok=True)
 
@@ -300,6 +333,7 @@ def suggest_rename(paths, name):
 def rename_images(paths, first_name):
     """Rename in supplied display order, preserving extensions and existing files."""
     plan = plan_image_rename(paths, first_name)
+    signatures = {source: signature(source) for source, destination in plan if source.name != destination.name}
     completed = []
     try:
         for source, destination in plan:
@@ -316,6 +350,8 @@ def rename_images(paths, first_name):
         if failures:
             raise OSError(f'{error}\nFichiers restés renommés : ' + ', '.join(failures)) from error
         raise
+    for source, destination in completed:
+        history.relocated('Renommage', source, destination, signatures[source])
     return [(str(source), str(destination)) for source, destination in plan]
 
 
@@ -408,7 +444,7 @@ def crop_image(
             with Image.open(temp_dest) as encoded:
                 if encoded.size != output_size:
                     raise ValueError('Le format du fichier ne permet pas ces dimensions.')
-        temp_dest.replace(dest)
+        history.commit_save('Rotation / cadrage' if rotation_degrees or horizontal_mirror else 'Recadrage / ratio', temp_dest, dest)
     finally:
         temp_dest.unlink(missing_ok=True)
 
@@ -445,7 +481,7 @@ def rotate_image_file(image_path: str | Path, degrees: int, horizontal_mirror=Fa
         temp_path = Path(temporary.name)
     try:
         image.save(temp_path, format=image_format, **save_kwargs)
-        temp_path.replace(source)
+        history.commit_save('Rotation / miroir', temp_path, source)
     finally:
         temp_path.unlink(missing_ok=True)
     return source

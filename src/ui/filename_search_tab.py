@@ -24,6 +24,7 @@ class SearchResultsModel(QAbstractListModel):
         super().__init__(parent)
         self.paths = []
         self.rows = {}
+        self.scores = {}
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.paths)
@@ -37,7 +38,10 @@ class SearchResultsModel(QAbstractListModel):
             return None
         path = self.paths[index.row()]
         if role == Qt.ItemDataRole.DisplayRole:
-            return os.path.basename(path)
+            name = os.path.basename(path)
+            return f'{self.scores[path]} % · {name}' if path in self.scores else name
+        if role == Qt.ItemDataRole.ToolTipRole and path in self.scores:
+            return f'{self.scores[path]} % · {path}'
         if role in (Qt.ItemDataRole.ToolTipRole, Qt.ItemDataRole.UserRole):
             return path
 
@@ -135,6 +139,12 @@ class SearchResultsView(QListView):
             self.parentWidget().update_paths({path: None for path in paths if not Path(path).exists()})
 
     def keyPressEvent(self, event):
+        from PyQt6.QtGui import QKeySequence
+        if event.matches(QKeySequence.StandardKey.Undo):
+            from src.ui.history_dialog import undo_operation
+            undo_operation(self)
+            event.accept()
+            return
         if self.currentIndex().isValid() and event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Enter, Qt.Key.Key_Return):
             self.parentWidget()._open_image(self.currentIndex())
             event.accept()
@@ -151,6 +161,7 @@ class FilenameSearchTab(QWidget):
     images_converted = pyqtSignal(list)
     image_modified = pyqtSignal(str)
     image_deleted = pyqtSignal(str)
+    visual_search_requested = pyqtSignal(str)
 
     def __init__(self, query, manager, size=150, parent=None):
         super().__init__(parent)
@@ -275,6 +286,8 @@ class FilenameSearchTab(QWidget):
             ordered.extend(sorted((path for path in paths if path not in self.sizes), key=str.casefold))
         elif criterion == 'path':
             ordered = sorted(paths, key=str.casefold, reverse=reverse)
+        elif criterion == 'similarity':
+            ordered = sorted(paths, key=lambda path: (self.model.scores.get(path, 0), path.casefold()), reverse=reverse)
         else:
             ordered = sorted(paths, key=lambda path: (os.path.basename(path).casefold(), path.casefold()), reverse=reverse)
         self.model.replace(ordered)
@@ -310,15 +323,18 @@ class FilenameSearchTab(QWidget):
         if not changes or not any(path in changes for path in paths):
             return
         selected = self.grid.currentIndex().data(Qt.ItemDataRole.UserRole)
-        match = re.compile(filename_pattern(self.query), re.IGNORECASE).search
         updated = []
         for path in paths:
             if path not in changes:
                 updated.append(path)
                 continue
             new = changes[path]
-            if new and is_image_file(new) and match(Path(new).name):
+            if new and is_image_file(new) and self._matches_path(new):
                 updated.append(new)
+                if path in self.model.scores:
+                    self.model.scores[new] = self.model.scores.pop(path)
+            else:
+                self.model.scores.pop(path, None)
         if self.size_job is not None:
             self.size_job.cancelled.set()
             self.size_job = None
@@ -327,6 +343,9 @@ class FilenameSearchTab(QWidget):
         self._sort_results()
         self.select_path(changes.get(selected, selected))
         self.status.setText(f'« {self.query} » — {len(updated)} image(s)')
+
+    def _matches_path(self, path):
+        return re.search(filename_pattern(self.query), Path(path).name, re.IGNORECASE)
 
     def _context_menu(self, pos):
         index = self.grid.indexAt(pos)
@@ -338,6 +357,9 @@ class FilenameSearchTab(QWidget):
         menu.addAction('Ouvrir en plein écran').triggered.connect(lambda: self._open_image(index))
         menu.addAction('Imprimer… (Ctrl+P)').triggered.connect(lambda: self.print_requested.emit(path))
         menu.addAction('Images similaires sur Yandex et Google Lens (S)').triggered.connect(lambda: search_similar_images(path))
+        menu.addAction('Images similaires sur le PC…').triggered.connect(lambda: self.visual_search_requested.emit(path))
+        menu.addAction('Luminosité…').triggered.connect(lambda: self._brightness(path))
+        menu.addAction('Définir comme papier peint…').triggered.connect(lambda: self._wallpaper(path))
         menu.addSeparator()
         targets = self.transfer_destinations()
         if targets:
@@ -377,6 +399,16 @@ class FilenameSearchTab(QWidget):
                     self.images_renamed.emit(changes)
             except (OSError, ValueError) as error:
                 QMessageBox.warning(self, 'Renommage impossible', str(error))
+
+    def _brightness(self, path):
+        from src.ui.brightness_dialog import edit_brightness
+        saved = edit_brightness(path, self)
+        if saved:
+            self.image_modified.emit(saved)
+
+    def _wallpaper(self, path):
+        from src.ui.wallpaper_dialog import choose_wallpaper
+        choose_wallpaper(path, self)
 
     def _rotate(self, path, degrees, mirror):
         try:

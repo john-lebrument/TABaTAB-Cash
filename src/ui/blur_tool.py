@@ -8,6 +8,7 @@ from PyQt6.QtGui import QColor, QPen, QPainterPath
 from PyQt6.QtWidgets import QGraphicsObject
 
 from src.utils.file_ops import get_unique_destination_path
+from src.utils.operation_history import history
 
 
 def blurred_regions(image, boxes, strength):
@@ -51,7 +52,7 @@ def save_blurs(path, boxes, strength, overwrite=False, rotation=0, horizontal_mi
         temp = Path(temporary.name)
     try:
         result.save(temp, format=fmt, **kwargs)
-        temp.replace(dest)
+        history.commit_save('Flou', temp, dest)
     finally:
         temp.unlink(missing_ok=True)
     return dest

@@ -1,8 +1,16 @@
-# TABaTAB Cash — version 2.18
+# TABaTAB Cash — version 2.19
 
 Visionneuse et explorateur d’images Windows portable avec onglets, favoris, navigation plein écran et outils de retouche.
 
 **[Télécharger la dernière version Windows](https://github.com/john-lebrument/tabatab-cash/releases/latest)** · **[Historique des versions et nouveautés](CHANGELOG.md)**
+
+## Nouveautés 2.19
+
+- **Recherche visuelle locale** : clic droit sur une image → « Images similaires sur le PC… », dans la grille, les résultats de recherche et les visionneuses. Choisissez un ou plusieurs dossiers, vos favoris ou les lecteurs locaux, les sous-dossiers et le seuil de ressemblance. Les miniatures et les scores sont affichés par ressemblance dans un onglet. La comparaison perceptuelle recherche les variantes redimensionnées, recompressées, recadrées et en miroir. Les résultats sont des correspondances visuelles à vérifier. La recherche est annulable et ne nécessite ni Internet ni service payant.
+- **Luminosité** : curseur de −100 à +100 % avec aperçu et remise à zéro, depuis la grille, les résultats et les visionneuses. Enregistrer une copie ou remplacer l’original ; les images animées et multipages sont exclues.
+- **Impression** : la couleur est sélectionnée par défaut sur les imprimantes compatibles et pour le PDF. Le mode noir et blanc (niveaux de gris) reste disponible et l’aperçu suit la sélection. Le pilote de l’imprimante doit prendre en charge la couleur.
+- **Historique des opérations** : bouton Historique et Ctrl+Z pour annuler dans l’ordre inverse les déplacements, renommages, copies de fichiers, conversions, collages d’images, suppressions de fichiers via la corbeille habituelle et retouches enregistrées. Les retouches qui remplacent un fichier disposent d’une sauvegarde temporaire. Chaque fichier est une opération. Les annulations vérifient les conflits et le contenu avant de remplacer ou retirer un fichier. L’historique est conservé pendant la session. Les suppressions définitives, les outils de doublons et les copies/suppressions de dossiers ne font pas partie des opérations annulables.
+- **Papier peint Windows** : clic droit → « Définir comme papier peint… » ou bouton Papier peint dans les visionneuses. Choisissez Remplir, Ajuster, Étirer, Mosaïque, Centrer ou Étendre sur les écrans, avec aperçu. Une copie est conservée dans le profil Windows pour que le fond reste disponible après une mise à jour ou le déplacement de la photo.
 
 ## Nouveautés 2.18
 
@@ -136,7 +144,7 @@ Décompresser l’archive complète, puis lancer `TABaTAB Cash.exe` dans son dos
 | Clic droit dans la visionneuse | Ouvrir les outils, dont « Images similaires (S) » |
 | Ctrl+S | Enregistrer une rotation |
 | Suppr / Maj+Suppr | Corbeille / suppression définitive |
-| Ctrl+Z | Restaurer la dernière image supprimée pendant la session |
+| Ctrl+Z | Annuler la dernière opération enregistrée pendant la session |
 
 Le zoom affiché indique l’échelle réelle : 100 % correspond à un pixel source par pixel physique de l’écran, 50 % à la moitié de la largeur et de la hauteur natives. L’ajustement initial dépend des dimensions de l’image et de l’écran, avec un maximum de 100 %. Les fenêtres B utilisent un demi-pas : deux crans équivalent à un cran du plein écran.
 

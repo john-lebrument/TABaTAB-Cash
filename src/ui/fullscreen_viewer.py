@@ -33,7 +33,7 @@ from PyQt6.QtWidgets import (
 )
 
 from src.ui.crop_overlay import CropOverlayItem
-from src.utils.file_ops import crop_image, get_unique_destination_path, trash_image, restore_last_deleted, rename_images
+from src.utils.file_ops import crop_image, get_unique_destination_path, trash_image, rename_images
 from src.ui.rename_dialog import rename_with_suggestion
 from src.ui.ratio_dialog import RatioDialog
 from src.ui.print_dialog import ImagePrintDialog
@@ -244,6 +244,7 @@ class FullscreenImageViewer(QWidget):
     viewer_closed = pyqtSignal(str)
     floating_requested = pyqtSignal(list, str)
     transfer_requested = pyqtSignal(list, str, bool)
+    visual_search_requested = pyqtSignal(str)
     navigate_requested = pyqtSignal(int)  # -1 for prev, +1 for next
 
     def __init__(self, parent=None, floating=False):
@@ -282,6 +283,8 @@ class FullscreenImageViewer(QWidget):
         self.fit_zoom_factor: float = 1.0
 
         self._init_ui()
+        from src.utils.operation_history import history
+        history.undone.connect(self._history_undone)
 
     def _init_ui(self):
         layout = QVBoxLayout(self)
@@ -422,6 +425,18 @@ class FullscreenImageViewer(QWidget):
         self.btn_print.setToolTip('Imprimer (Ctrl+P)')
         self.btn_print.clicked.connect(self.print_image)
         edit_layout.addWidget(self.btn_print)
+        self.btn_brightness = QPushButton('Luminosité…', self.hud)
+        self.btn_brightness.clicked.connect(self.edit_brightness)
+        edit_layout.addWidget(self.btn_brightness)
+        self.btn_visual_search = QPushButton('Images similaires sur le PC…', self.hud)
+        self.btn_visual_search.clicked.connect(self.search_local_image)
+        edit_layout.addWidget(self.btn_visual_search)
+        self.btn_wallpaper = QPushButton('Papier peint…', self.hud)
+        self.btn_wallpaper.clicked.connect(self.choose_wallpaper)
+        edit_layout.addWidget(self.btn_wallpaper)
+        self.btn_history = QPushButton('Historique…', self.hud)
+        self.btn_history.clicked.connect(self.show_history)
+        edit_layout.addWidget(self.btn_history)
         self.btn_transfer = QPushButton('Vers un onglet…', self.hud)
         self.btn_transfer.setMenu(QMenu(self.btn_transfer))
         self.btn_transfer.menu().aboutToShow.connect(
@@ -770,6 +785,33 @@ class FullscreenImageViewer(QWidget):
             search_similar_images(self.image_list[self.current_index])
             self.show_message('Recherche sur Yandex et Google Lens…', 2500)
 
+    def search_local_image(self):
+        if 0 <= self.current_index < len(self.image_list):
+            self.visual_search_requested.emit(self.image_list[self.current_index])
+
+    def edit_brightness(self):
+        if not 0 <= self.current_index < len(self.image_list) or self.crop_mode or self.blur_item:
+            return
+        if not self._confirm_rotation():
+            return
+        from src.ui.brightness_dialog import edit_brightness
+        saved = edit_brightness(self.image_list[self.current_index], self)
+        self.load_current_image()
+        if saved:
+            self.image_modified.emit(saved)
+            self.show_message('Luminosité enregistrée')
+
+    def choose_wallpaper(self):
+        if 0 <= self.current_index < len(self.image_list):
+            from src.ui.wallpaper_dialog import choose_wallpaper
+            choose_wallpaper(self.image_list[self.current_index], self)
+
+    def show_history(self):
+        from src.ui.history_dialog import HistoryDialog
+        dialog = HistoryDialog(self)
+        dialog.exec()
+        dialog.deleteLater()
+
     def reveal_current_image(self):
         if 0 <= self.current_index < len(self.image_list):
             reveal_in_explorer(self.image_list[self.current_index])
@@ -869,17 +911,28 @@ class FullscreenImageViewer(QWidget):
         self.toast_timer.start(duration)
 
     def undo_delete(self):
-        try:
-            path = restore_last_deleted()
-            if path:
-                if path not in self.image_list:
-                    self.image_list.insert(self._deleted_positions.pop(path, max(0, self.current_index)), path)
-                self.current_index = self.image_list.index(path)
+        if self.crop_mode or self.blur_item or not self._confirm_rotation():
+            return
+        from src.ui.history_dialog import undo_operation
+        undo_operation(self)
+
+    def _history_undone(self, result):
+        path = result.current
+        if result.kind == 'restored' and path in self._deleted_positions:
+            if path not in self.image_list:
+                self.image_list.insert(self._deleted_positions.pop(path), path)
+            self.current_index = self.image_list.index(path)
+            self.load_current_image()
+            self.image_restored.emit(path)
+            self.show_message('Image restaurée')
+        elif result.kind == 'modified' and 0 <= self.current_index < len(self.image_list):
+            if Path(self.image_list[self.current_index]) == Path(path):
                 self.load_current_image()
-                self.image_restored.emit(path)
-                self.show_message('Image restaurée')
-        except OSError as error:
-            QMessageBox.warning(self, 'Restauration impossible', str(error))
+        elif result.kind == 'relocated' and not result.folder and result.previous in self.image_list:
+            self.image_list = [path if image == result.previous else image for image in self.image_list]
+            self.load_current_image()
+        elif result.kind == 'removed':
+            self.remove_image(result.previous)
 
     def remove_image(self, path):
         if not any(Path(p) == Path(path) for p in self.image_list):
@@ -1459,11 +1512,15 @@ class FullscreenImageViewer(QWidget):
             menu = QMenu(self)
             menu.addAction(self.lbl_zoom.text()).setEnabled(False)
             menu.addAction('Images similaires sur Yandex et Google Lens (S)').triggered.connect(self.search_current_image)
+            menu.addAction('Images similaires sur le PC…').triggered.connect(self.search_local_image)
             menu.addAction("Afficher dans l'explorateur Windows").triggered.connect(self.reveal_current_image)
             for label, action in [('Précédente ←', self.prev_image), ('Suivante →', self.next_image),
                                   ('Zoom +', self.zoom_in), ('Zoom −', self.zoom_out),
                                   ('Ajuster (0)', self.fit_to_screen), ('Recadrer (X)', self.toggle_crop_mode),
                                   ('Ratio (A)', self.open_ratio),
+                                  ('Luminosité…', self.edit_brightness),
+                                  ('Définir comme papier peint…', self.choose_wallpaper),
+                                  ('Historique…', self.show_history),
                                   ('Imprimer… (Ctrl+P)', self.print_image),
                                   ('Fermer (Échap)', self.close_fullscreen)]:
                 menu.addAction(label).triggered.connect(action)
