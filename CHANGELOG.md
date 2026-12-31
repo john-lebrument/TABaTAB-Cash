@@ -1,5 +1,11 @@
 # Historique des versions
 
+## 2.20
+
+- **Dossiers réseau** — Pendant l’ouverture d’un partage ou d’un lecteur réseau, vous pouvez changer d’onglet ou revenir au dossier précédent. Si la connexion échoue, un message apparaît dans la grille. F5 relance la lecture. Les miniatures réseau disposent de leurs propres tâches et les images réseau se chargent en arrière-plan dans les deux visionneuses.
+- **Fenêtre B** — Placez la souris sur le bord gauche, droit, supérieur ou inférieur. Quand la double flèche apparaît, faites glisser le bord pour redimensionner la fenêtre. La poignée en bas à droite reste disponible. Le fichier image reste intact.
+- **Démarrage et navigation** — Seul le contenu de l’onglet actif est chargé au démarrage. Les autres dossiers sont lus à leur première activation. Le tri réutilise les informations des fichiers et les contrôles périodiques s’exécutent en arrière-plan.
+
 ## 2.19
 
 - Recherche d’images similaires sur le PC par comparaison perceptuelle locale, avec dossiers ou lecteurs choisis, sous-dossiers optionnels, seuil en pourcentage, résultats avec miniatures et scores, annulation et navigation plein écran. Recherche de variantes redimensionnées, recadrées, recompressées ou en miroir, sans transfert externe.

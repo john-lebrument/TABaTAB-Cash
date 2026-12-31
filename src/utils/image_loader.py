@@ -9,6 +9,11 @@ try:
 except ImportError:
     pillow_heif = None
 from src.utils.file_ops import is_video_file
+from src.utils.folder_scan import network_path
+
+# Slow remote thumbnails must leave local decoding threads available.
+_remote_pool = QThreadPool()
+_remote_pool.setMaxThreadCount(3)
 
 
 class ImageLoaderSignals(QObject):
@@ -119,7 +124,8 @@ class ThumbnailManager(QObject):
         if cache_key not in self.pending_tasks:
             self.pending_tasks.add(cache_key)
             worker = ThumbnailWorker(file_path, size, self.signals)
-            self.pool.start(worker)
+            pool = _remote_pool if network_path(file_path) else self.pool
+            pool.start(worker)
 
         return None
 

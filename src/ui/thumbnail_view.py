@@ -38,6 +38,7 @@ from PyQt6.QtWidgets import (
 
 from src.utils.file_ops import is_image_file, move_file, copy_file, convert_image_format, trash_image
 from src.utils.image_loader import ThumbnailManager
+from src.utils.folder_scan import scan_folder, network_path
 from src.utils.file_ops import rename_images, rename_folder, rotate_image_file
 from src.ui.rename_dialog import rename_with_suggestion
 from src.ui.drag_feedback import drop_action, paint_destination, set_large_drag_cursors
@@ -119,6 +120,8 @@ class ThumbnailView(QListWidget):
         self._thumbnail_timer.setInterval(80)
         self._thumbnail_timer.timeout.connect(self.refresh_visible_thumbnails)
         self._setup_view()
+        self._entries = {}
+        self.reload_network = None
         self.thumbnail_manager.thumbnail_ready.connect(self._on_thumbnail_ready)
         self.verticalScrollBar().valueChanged.connect(lambda: self._thumbnail_timer.start())
 
@@ -164,25 +167,23 @@ class ThumbnailView(QListWidget):
 
         self._thumbnail_timer.start()
 
-    def setFolder(self, folder_path: str):
+    def setFolder(self, folder_path: str, entries=None):
+        if entries is None:
+            if self.reload_network and network_path(folder_path):
+                self.reload_network()
+                return
+            try:
+                entries = scan_folder(folder_path)
+            except (OSError, ValueError):
+                entries = {}
+        self._entries = entries
         self._drop_folder = None
         self.current_folder = folder_path
         self.clear()
         self.all_files.clear()
 
-        p = Path(folder_path)
-        if not p.exists() or not p.is_dir():
-            return
-
-        try:
-            entries = list(p.iterdir())
-        except Exception as e:
-            print(f"Error accessing directory {folder_path}: {e}")
-            return
-
-        # 1. First add subdirectories
-        subdirs = sorted([d for d in entries if d.is_dir()], key=self._sort_key,
-                         reverse=self.sort_order == 'desc')
+        subdirs = sorted((p for p, info in entries.items() if info.directory),
+                         key=self._sort_key, reverse=self.sort_order == 'desc')
         folder_icon = self._get_folder_icon(self.current_thumb_size)
         for d in subdirs:
             dir_str = str(d)
@@ -191,7 +192,7 @@ class ThumbnailView(QListWidget):
             self.addItem(item)
 
         # 2. Then add image files
-        images = sorted([f for f in entries if f.is_file() and (is_image_file(f) or (self.show_videos and is_video_file(f)) or (self.show_zips and f.suffix.lower() == '.zip'))],
+        images = sorted([f for f, info in entries.items() if not info.directory and (is_image_file(f) or (self.show_videos and is_video_file(f)) or (self.show_zips and f.suffix.lower() == '.zip'))],
                         key=self._sort_key, reverse=self.sort_order == 'desc')
         placeholder = self._create_placeholder_pixmap(self.current_thumb_size)
 
@@ -230,12 +231,10 @@ class ThumbnailView(QListWidget):
             return name
         if self.sort_by == 'type':
             return (path.suffix.casefold(), name)
-        try:
-            stat = path.stat()
-            value = {'date': stat.st_mtime, 'created': getattr(stat, 'st_birthtime', stat.st_ctime),
-                     'size': stat.st_size}.get(self.sort_by, 0)
-        except OSError:
-            value = 0
+        info = self._entries.get(path)
+        if info is None:
+            return (0, name)
+        value = {'date': info.modified, 'created': info.created, 'size': info.size}.get(self.sort_by, 0)
         return (value, name)
 
     def set_sort(self, criterion, order):
@@ -244,7 +243,7 @@ class ThumbnailView(QListWidget):
         if self.current_folder:
             selected = set(self.get_selected_file_paths())
             current = self.currentItem().data(ROLE_PATH) if self.currentItem() else None
-            self.setFolder(self.current_folder)
+            self.setFolder(self.current_folder, self._entries)
             for i in range(self.count()):
                 item = self.item(i)
                 if item.data(ROLE_PATH) == current:
@@ -384,7 +383,7 @@ class ThumbnailView(QListWidget):
         self._thumbnail_timer.start()
 
     def _on_thumbnail_ready(self, file_path: str, pixmap: QPixmap, size: int, orig_w: int, orig_h: int):
-        if size != self.current_thumb_size:
+        if size != self.current_thumb_size or not self.isVisible():
             return
         for i in range(self.count()):
             item = self.item(i)
@@ -646,8 +645,9 @@ class ThumbnailView(QListWidget):
             event.accept()
             return
         if key == Qt.Key.Key_B and not event.modifiers():
-            for path in self.get_selected_file_paths():
-                if Path(path).is_file() and is_image_file(path):
+            for item in self.selectedItems():
+                path = item.data(ROLE_PATH)
+                if not item.data(ROLE_IS_FOLDER) and is_image_file(path):
                     self.floating_requested.emit(path)
             event.accept()
             return

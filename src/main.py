@@ -5,7 +5,6 @@ from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication
 
 from src.config import ConfigManager
-from src.ui.main_window import MainWindow
 from src.version import APP_NAME
 from src.utils.instance_broker import InstanceBroker, launch_arguments
 
@@ -42,10 +41,9 @@ def main():
     if icon_path.exists():
         app.setWindowIcon(QIcon(str(icon_path)))
 
+    from src.ui.main_window import MainWindow
     config = ConfigManager()
     window = MainWindow(config)
-    if icon_path.exists():
-        window.setWindowIcon(QIcon(str(icon_path)))
     window.show()
     def open_image(image):
         viewer = window.fullscreen_viewer

@@ -16,7 +16,7 @@ def launch_arguments(arguments):
         return None, force_new
     value = values[0]
     path = QUrl(value).toLocalFile() if value.startswith('file:') else value
-    return str(Path(path).resolve()), force_new
+    return os.path.abspath(path), force_new
 
 
 class InstanceBroker(QObject):

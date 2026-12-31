@@ -1,10 +1,12 @@
 """Natural folder order, with underscore prefixes before numeric names."""
+from functools import lru_cache
 import re
 import os
 from PyQt6.QtCore import QModelIndex, QSortFilterProxyModel, Qt
 from PyQt6.QtGui import QFileSystemModel, QBrush, QColor
 
 
+@lru_cache(maxsize=8192)
 def folder_sort_key(name):
     group = 0 if name.startswith('_') else (1 if name[:1].isdigit() else 2)
     parts = tuple((0, int(part)) if part.isdigit() else (1, part.casefold())
@@ -15,7 +17,9 @@ def folder_sort_key(name):
 class FolderModel(QSortFilterProxyModel):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setSourceModel(QFileSystemModel(self))
+        source = QFileSystemModel(self)
+        source.setOption(QFileSystemModel.Option.DontUseCustomDirectoryIcons, True)
+        self.setSourceModel(source)
         self.setDynamicSortFilter(True)
         self.folder_colors = {}
         self.sort(0, Qt.SortOrder.AscendingOrder)

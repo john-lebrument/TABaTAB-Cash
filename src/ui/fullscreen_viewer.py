@@ -1,5 +1,5 @@
 from pathlib import Path
-from PyQt6.QtCore import Qt, QPoint, QRectF, QTimer, QEvent, pyqtSignal
+from PyQt6.QtCore import Qt, QPoint, QRectF, QTimer, QEvent, pyqtSignal, QRunnable, QObject, QThreadPool
 from PyQt6.QtGui import (
     QColor,
     QFont,
@@ -32,6 +32,7 @@ from PyQt6.QtWidgets import (
     QApplication,
 )
 
+from src.utils.folder_scan import network_path
 from src.ui.crop_overlay import CropOverlayItem
 from src.utils.file_ops import crop_image, get_unique_destination_path, trash_image, rename_images
 from src.ui.rename_dialog import rename_with_suggestion
@@ -46,7 +47,7 @@ import pillow_heif
 pillow_heif.register_heif_opener()
 
 
-def load_image_pixmap(file_path):
+def decode_image(file_path):
     if Path(file_path).suffix.lower() in {'.heic', '.heif'}:
         try:
             with Image.open(file_path) as opened:
@@ -54,12 +55,30 @@ def load_image_pixmap(file_path):
                 image = QImage(decoded.tobytes(), decoded.width, decoded.height,
                                decoded.width * 4, QImage.Format.Format_RGBA8888).copy()
         except Exception:
-            return QPixmap()
+            return QImage()
     else:
         reader = QImageReader(file_path)
         reader.setAutoTransform(True)
         image = reader.read()
-    pixmap = QPixmap.fromImage(image)
+    return image
+
+
+class DecodeSignals(QObject):
+    ready = pyqtSignal(int, QImage)
+
+
+class NetworkImage(QRunnable):
+    def __init__(self, path, serial):
+        super().__init__()
+        self.path, self.serial = path, serial
+        self.signals = DecodeSignals()
+
+    def run(self):
+        self.signals.ready.emit(self.serial, decode_image(self.path))
+
+
+def load_image_pixmap(file_path):
+    pixmap = QPixmap.fromImage(decode_image(file_path))
     pixmap.setDevicePixelRatio(1.0)
     return pixmap
 
@@ -102,6 +121,23 @@ class FloatingMinimizeButton(QPushButton):
         painter.setPen(QPen(QColor('white'), 2))
         painter.drawLine(6, self.height() // 2, self.width() - 6, self.height() // 2)
         painter.end()
+
+
+class ResizeEdge(QWidget):
+    """Transparent hit area above the graphics viewport."""
+    def __init__(self, parent, edge):
+        super().__init__(parent)
+        self.edge = edge
+        horizontal = edge in (Qt.Edge.LeftEdge, Qt.Edge.RightEdge)
+        self.setCursor(Qt.CursorShape.SizeHorCursor if horizontal else Qt.CursorShape.SizeVerCursor)
+
+    def mousePressEvent(self, event):
+        handle = self.window().windowHandle()
+        if event.button() == Qt.MouseButton.LeftButton and handle:
+            handle.startSystemResize(self.edge)
+            event.accept()
+        else:
+            super().mousePressEvent(event)
 
 
 class WindowSizeGrip(QSizeGrip):
@@ -255,6 +291,7 @@ class FullscreenImageViewer(QWidget):
             flags |= Qt.WindowType.WindowMinimizeButtonHint
         super().__init__(None if floating else parent, flags)
         self.floating = floating
+        self._image_serial = 0
         self.transfer_destinations = lambda: []
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, floating)
         if floating:
@@ -577,6 +614,8 @@ class FullscreenImageViewer(QWidget):
         crop_layout.addWidget(hint)
         self.crop_panel.hide()
         if self.floating:
+            self.resize_edges = [ResizeEdge(self, edge) for edge in
+                                 (Qt.Edge.LeftEdge, Qt.Edge.RightEdge, Qt.Edge.TopEdge, Qt.Edge.BottomEdge)]
             self.size_grip = WindowSizeGrip(self)
             self.size_grip.setFixedSize(20, 20)
             self.size_grip.setStyleSheet('background: rgba(70,70,70,150);')
@@ -641,12 +680,7 @@ class FullscreenImageViewer(QWidget):
             if screen is not None:
                 self.winId()
                 self.windowHandle().setScreen(screen)
-            self.load_current_image()
-            if self.current_pixmap and not self.current_pixmap.isNull():
-                available = self.screen().availableGeometry()
-                factor = min(1 / self.view.viewport().devicePixelRatioF(), available.width() / self.current_pixmap.width(), available.height() / self.current_pixmap.height())
-                self.resize(round(self.current_pixmap.width() * factor), round(self.current_pixmap.height() * factor))
-                self.move(available.center() - self.rect().center())
+            self.load_current_image(initial=True)
             self.show()
             self.fit_to_screen()
         else:
@@ -659,7 +693,7 @@ class FullscreenImageViewer(QWidget):
         self._position_hud()
         self.view.setFocus()
 
-    def load_current_image(self):
+    def load_current_image(self, initial=False):
         if not self.image_list or self.current_index < 0 or self.current_index >= len(self.image_list):
             return
 
@@ -675,9 +709,35 @@ class FullscreenImageViewer(QWidget):
         self.btn_save_rot.hide()
         self._update_counter()
 
-        self.current_pixmap = load_image_pixmap(file_path)
-        if self.current_pixmap.isNull():
+        self._image_serial += 1
+        self._size_to_image = initial and self.floating
+        if network_path(file_path):
+            self.scene.clear()
+            self.pixmap_item = self.current_pixmap = None
+            self.scene.addText("Chargement…").setDefaultTextColor(QColor("white"))
+            job = NetworkImage(file_path, self._image_serial)
+            job.signals.ready.connect(self._display_image, Qt.ConnectionType.QueuedConnection)
+            QThreadPool.globalInstance().start(job, 2)
+        else:
+            self._display_image(self._image_serial, decode_image(file_path))
+
+    def _display_image(self, serial, image):
+        if serial != self._image_serial or not 0 <= self.current_index < len(self.image_list):
             return
+        file_path = self.image_list[self.current_index]
+        self.current_pixmap = QPixmap.fromImage(image)
+        self.current_pixmap.setDevicePixelRatio(1.0)
+        if self.current_pixmap.isNull():
+            self.scene.clear()
+            self.pixmap_item = None
+            self.scene.addText("Image inaccessible").setDefaultTextColor(QColor("white"))
+            return
+        if self._size_to_image:
+            available = self.screen().availableGeometry()
+            factor = min(1 / self.view.viewport().devicePixelRatioF(), available.width() / image.width(),
+                         available.height() / image.height())
+            self.resize(round(image.width() * factor), round(image.height() * factor))
+            self.move(available.center() - self.rect().center())
 
         self.scene.clear()
         self.pixmap_item = self.scene.addPixmap(self.current_pixmap)
@@ -1287,6 +1347,7 @@ class FullscreenImageViewer(QWidget):
 
     # Event handlers
     def closeEvent(self, event):
+        self._image_serial += 1
         if not self.floating:
             self.cancel_blur()
             self.cancel_crop()
@@ -1489,7 +1550,13 @@ class FullscreenImageViewer(QWidget):
             self.blur_panel.adjustSize()
             self.blur_panel.move(max(0, (self.width() - self.blur_panel.width()) // 2), self.height() - self.blur_panel.height() - 20)
         if self.floating and hasattr(self, 'size_grip'):
-            self.size_grip.move(self.width() - 20, self.height() - 20)
+            w, h, border = self.width(), self.height(), 8
+            for edge, rect in zip(self.resize_edges, (
+                    (0, 0, border, h), (w - border, 0, border, h),
+                    (border, 0, w - 2 * border, border), (border, h - border, w - 2 * border, border))):
+                edge.setGeometry(*rect)
+                edge.raise_()
+            self.size_grip.move(w - 20, h - 20)
             self.size_grip.raise_()
             self.move_handle.move(max(0, (self.width() - 26) // 2), 4)
             self.floating_close.move(self.width() - 28, 4)

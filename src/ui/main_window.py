@@ -34,6 +34,7 @@ from src.ui.filename_search_tab import FilenameSearchTab
 from src.ui.styles import get_theme_stylesheet
 from src.utils.file_ops import is_image_file, is_media_file, is_browser_file, move_file, copy_file
 from src.utils.image_loader import ThumbnailManager
+from src.utils.folder_scan import network_path
 from src.ui.drag_feedback import drop_action
 from src.version import APP_TITLE, APP_VERSION
 from src.utils.app_update import UpdateJob, find_update, launch_installer, stage_update
@@ -549,14 +550,14 @@ class MainWindow(QMainWindow):
             saved_folders = [pictures if Path(pictures).exists() else str(Path.home())]
 
         for folder in saved_folders:
-            if Path(folder).exists():
+            if network_path(folder) or os.path.isdir(folder):
                 self.add_tab(folder, switch_to=False)
-
-        if self.tab_widget.count() == 0:
-            self.add_tab(pictures if Path(pictures).exists() else str(Path.home()))
+        if not self.tab_widget.count():
+            self.add_tab(str(Path.home()), switch_to=False)
 
         active_idx = min(self.config.get("active_tab", 0), self.tab_widget.count() - 1)
         self.tab_widget.setCurrentIndex(max(0, active_idx))
+        self.get_current_tab_widget().activate_folder()
         self._restoring_tabs = False
         self._save_tab_state()
 
@@ -566,6 +567,7 @@ class MainWindow(QMainWindow):
             folder_path,
             self.thumbnail_manager,
             initial_thumb_size=saved_size,
+            defer_load=self._restoring_tabs or switch_to,
             config_manager=self.config,
             parent=self,
         )
@@ -672,10 +674,12 @@ class MainWindow(QMainWindow):
             self._save_tab_state()
 
     def _on_tab_changed(self, index: int):
+        if self._restoring_tabs:
+            return
         self._save_tab_state()
         current = self.get_current_tab_widget()
         if current:
-            current.refresh()
+            current.activate_folder()
             total = len(current.thumb_view.all_files)
             self.status_bar.showMessage(f"{current.current_folder} — {total} image(s)")
         elif isinstance(self.tab_widget.currentWidget(), FilenameSearchTab):
@@ -690,7 +694,7 @@ class MainWindow(QMainWindow):
 
     def _on_selection_info(self, selected_count: int, total_count: int):
         current = self.get_current_tab_widget()
-        if current:
+        if current and self.sender() is current.thumb_view:
             if selected_count > 0:
                 self.status_bar.showMessage(
                     f"{current.current_folder} — {selected_count} sélectionnée(s) sur {total_count} image(s)"
@@ -715,8 +719,8 @@ class MainWindow(QMainWindow):
         self.fullscreen_viewer.show_images(all_images, current_image, screen=self.screen())
 
     def open_external_image(self, path):
-        path = Path(path).resolve()
-        if not path.is_file() or not is_image_file(path):
+        path = Path(os.path.abspath(path))
+        if not is_image_file(path) or (not network_path(path) and not path.is_file()):
             QMessageBox.warning(self, 'Ouverture impossible', f'Image introuvable ou format non pris en charge :\n{path}')
             return
         tab = next((self.tab_widget.widget(i) for i in range(self.tab_widget.count())
@@ -728,7 +732,8 @@ class MainWindow(QMainWindow):
             self.tab_widget.setCurrentWidget(tab)
             tab.refresh()
         tab.thumb_view.select_path(str(path))
-        self._on_request_fullscreen(tab.thumb_view.all_files, str(path))
+        images = tab.thumb_view.all_files
+        self._on_request_fullscreen(images if str(path) in images else [str(path)], str(path))
 
     def _on_request_floating(self, all_images, current_image):
         from src.ui.fullscreen_viewer import FullscreenImageViewer
@@ -967,8 +972,10 @@ class MainWindow(QMainWindow):
                     active = len(folders)
                 folders.append(tab.current_folder)
 
-        self.config.set("tabs", folders)
-        self.config.set("active_tab", min(active, max(0, len(folders) - 1)))
+        active = min(active, max(0, len(folders) - 1))
+        if folders != self.config.get("tabs") or active != self.config.get("active_tab"):
+            self.config.settings.update(tabs=folders, active_tab=active)
+            self.config.save()
 
     def closeEvent(self, event):
         for i in range(self.tab_widget.count()):

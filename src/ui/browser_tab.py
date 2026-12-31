@@ -34,6 +34,7 @@ from PyQt6.QtWidgets import (
 )
 
 from src.ui.thumbnail_view import ThumbnailView
+from src.utils.folder_scan import FolderScan, network_path, scan_folder
 from src.utils.duplicates import DuplicateScan, recycle_duplicates
 from src.utils.image_loader import ThumbnailManager
 from src.ui.drag_feedback import drop_action, paint_destination, set_large_drag_cursors
@@ -592,11 +593,12 @@ class BrowserTabWidget(QWidget):
         initial_thumb_size: int = 150,
         config_manager=None,
         parent=None,
+        defer_load=False,
     ):
         super().__init__(parent)
         self.thumbnail_manager = thumbnail_manager
         self.config = config_manager or (parent.config if hasattr(parent, "config") else None)
-        self.current_folder: str = str(Path(initial_folder).resolve())
+        self.current_folder: str = os.path.abspath(initial_folder)
         self.current_thumb_size: int = initial_thumb_size
         self.history_back: list[str] = []
         self.history_forward: list[str] = []
@@ -615,8 +617,25 @@ class BrowserTabWidget(QWidget):
         self._duplicate_scan = None
         self._cross_dialog = None
 
+        self._scan_serial = 0
+        self._pending = False
+        self._repeat = False
+        self._deferred = defer_load
         self._init_ui()
-        self.navigate_to(self.current_folder, add_history=False)
+        self.thumb_view.reload_network = self.refresh
+        self.scan_status = QLabel(self.thumb_view.viewport())
+        self.scan_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.scan_status.setStyleSheet("padding: 8px; background: #334155; color: white;")
+        self.scan_status.hide()
+        if not defer_load:
+            self.navigate_to(self.current_folder, add_history=False)
+
+    def activate_folder(self):
+        if self._deferred:
+            self.navigate_to(self.current_folder, add_history=False)
+        else:
+            # Keep immediate visibility of new files in small local folders.
+            self.refresh(only_if_changed=True, background=len(self._folder_snapshot) > 500)
 
     def _init_ui(self):
         main_layout = QVBoxLayout(self)
@@ -818,7 +837,7 @@ class BrowserTabWidget(QWidget):
         # Folder Tree View
         self.tree_model = FolderModel(self)
         self.tree_model.folder_colors = self.config.get('folder_colors', {}) if self.config else {}
-        self.tree_model.setRootPath(QDir.rootPath())
+        self._tree_initialized = False
         self.tree_model.setFilter(QDir.Filter.Dirs | QDir.Filter.NoDotAndDotDot | QDir.Filter.Drives)
 
         self.tree_view = FolderTree(left_widget)
@@ -837,7 +856,7 @@ class BrowserTabWidget(QWidget):
         self.tree_view.setHeaderHidden(True)
         self.tree_view.setIndentation(10)
         self.tree_view.setStyleSheet('QTreeView { padding: 0; } QTreeView::item { padding: 4px 1px; }')
-        self.tree_view.setAnimated(True)
+        self.tree_view.setAnimated(False)
         self.tree_view.clicked.connect(self._on_tree_clicked)
         left_layout.addWidget(self.tree_view, 1)
 
@@ -1190,15 +1209,15 @@ class BrowserTabWidget(QWidget):
         self.add_folder_to_favorites(self.current_folder)
 
     def add_folder_to_favorites(self, path):
-        if not path or not self.config or not Path(path).is_dir():
+        if not path or not self.config or (not network_path(path) and not Path(path).is_dir()):
             return
         favs = list(self.config.get("custom_favorites", []))
-        resolved = str(Path(path).resolve())
-        if not any(Path(fav).resolve() == Path(resolved) for fav in favs):
+        resolved = os.path.abspath(path)
+        if not any(Path(fav).absolute() == Path(resolved) for fav in favs):
             favs.append(resolved)
             self.config.set("custom_favorites", favs)
             hidden = self.config.get('hidden_favorites', [])
-            self.config.set('hidden_favorites', [fav for fav in hidden if Path(fav).resolve() != Path(resolved)])
+            self.config.set('hidden_favorites', [fav for fav in hidden if Path(fav).absolute() != Path(resolved)])
             self.favorites_updated.emit()
             self._populate_favorites()
             self._update_fav_star_button()
@@ -1207,7 +1226,7 @@ class BrowserTabWidget(QWidget):
         if not self.config:
             return
         favs = list(self.config.get("custom_favorites", []))
-        resolved = str(Path(path).resolve())
+        resolved = os.path.abspath(path)
         if resolved in favs:
             favs.remove(resolved)
             self.config.set("custom_favorites", favs)
@@ -1224,7 +1243,7 @@ class BrowserTabWidget(QWidget):
         if not self.current_folder or not self.config:
             return
         favs = list(self.config.get("custom_favorites", []))
-        resolved = str(Path(self.current_folder).resolve())
+        resolved = self.current_folder
         if resolved in favs:
             self.remove_custom_favorite(resolved)
         else:
@@ -1234,7 +1253,7 @@ class BrowserTabWidget(QWidget):
         if not self.config:
             return
         favs = self.config.get("custom_favorites", [])
-        resolved = str(Path(self.current_folder).resolve())
+        resolved = self.current_folder
         if resolved in favs:
             self.btn_fav_star.setText("⭐")
             self.btn_fav_star.setToolTip("Ce dossier est dans vos favoris (cliquer pour retirer)")
@@ -1243,11 +1262,17 @@ class BrowserTabWidget(QWidget):
             self.btn_fav_star.setToolTip("Ajouter ce dossier aux favoris")
 
     def navigate_to(self, folder_path: str, add_history: bool = True):
-        p = Path(folder_path).resolve()
-        if not p.exists() or not p.is_dir():
+        resolved_str = os.path.abspath(folder_path)
+        remote = network_path(resolved_str)
+        if not remote and not os.path.isdir(resolved_str):
             return
-
-        resolved_str = str(p)
+        self._deferred = False
+        if not self._tree_initialized:
+            self.tree_model.setRootPath(QDir.rootPath())
+            self._tree_initialized = True
+        self._scan_serial += 1
+        self._pending = self._repeat = False
+        self.scan_status.hide()
         if add_history and not self.is_navigating_history and self.current_folder:
             self.history_back.append(self.current_folder)
             self.history_forward.clear()
@@ -1256,15 +1281,17 @@ class BrowserTabWidget(QWidget):
         self._folder_snapshot = {}
         self.path_edit.setText(resolved_str)
         self.breadcrumb.set_path(resolved_str)
-        self.thumb_view.setFolder(resolved_str)
-        self._folder_snapshot = self._read_snapshot()
         self._update_fav_star_button()
-
-        # Highlight in Tree
-        idx = self.tree_model.index(resolved_str)
-        if idx.isValid():
-            self.tree_view.setCurrentIndex(idx)
-            self.tree_view.scrollTo(idx)
+        self.thumb_view.setFolder(resolved_str, {})
+        if remote:
+            self.tree_view.clearSelection()
+            self._show_scan_status("Ouverture du dossier réseau…")
+        else:
+            idx = self.tree_model.index(resolved_str)
+            if idx.isValid():
+                self.tree_view.setCurrentIndex(idx)
+                self.tree_view.scrollTo(idx)
+        self.refresh()
 
         self._update_history_buttons()
         self.folder_changed.emit(resolved_str)
@@ -1296,34 +1323,69 @@ class BrowserTabWidget(QWidget):
 
     def go_up(self):
         parent = Path(self.current_folder).parent
-        if parent.exists() and parent != Path(self.current_folder):
+        if parent != Path(self.current_folder):
             self.navigate_to(str(parent))
 
-    def _read_snapshot(self):
-        snapshot = {}
-        try:
-            for path in Path(self.current_folder).iterdir():
-                stat = path.stat()
-                snapshot[str(path)] = (stat.st_size, stat.st_mtime_ns)
-        except OSError:
-            pass
-        return snapshot
+    def _show_scan_status(self, message):
+        self.scan_status.setText(message)
+        self.scan_status.adjustSize()
+        self.scan_status.show()
+        self.scan_status.raise_()
 
-    def refresh(self, only_if_changed=False):
+    def refresh(self, only_if_changed=False, *, background=False):
+        if self._deferred:
+            return
         if QApplication.instance().property('tabatab_drag_active'):
             self._refresh_timer.start()
             return
+        if background or network_path(self.current_folder):
+            if self._pending:
+                self._repeat |= not only_if_changed
+                return
+            self._pending = True
+            self._only_changes = only_if_changed
+            job = FolderScan(self.current_folder, self._scan_serial)
+            job.signals.finished.connect(self._scan_finished, Qt.ConnectionType.QueuedConnection)
+            QThreadPool.globalInstance().start(job, 1)
+            return
+        self._scan_serial += 1
+        self._pending = False
+        try:
+            snapshot = scan_folder(self.current_folder)
+        except (OSError, ValueError) as error:
+            self._show_scan_status(f"Dossier inaccessible — {error}")
+            return
+        if not only_if_changed or snapshot != self._folder_snapshot:
+            self._apply_snapshot(snapshot)
+
+    def _scan_finished(self, serial, snapshot, error):
+        if serial != self._scan_serial:
+            return
+        self._pending = False
+        if self._repeat or QApplication.instance().property('tabatab_drag_active'):
+            self._repeat = False
+            self.refresh()
+            return
+        if error:
+            self._show_scan_status(f"Dossier inaccessible — {error}")
+            return
+        self.scan_status.hide()
+        if not self._only_changes or snapshot != self._folder_snapshot:
+            self._apply_snapshot(snapshot)
+
+    def _apply_snapshot(self, snapshot):
+        self.scan_status.hide()
         selected = set(self.thumb_view.get_selected_file_paths())
         current = self.thumb_view.currentItem()
         current_path = current.data(ROLE_PATH) if current else None
         scroll = self.thumb_view.verticalScrollBar().value()
-        snapshot = self._read_snapshot()
-        if only_if_changed and snapshot == self._folder_snapshot: return
-        for path, value in snapshot.items():
-            if self._folder_snapshot.get(path) != value:
-                self.thumbnail_manager.cache.invalidate(path)
+        for path, value in self._folder_snapshot.items():
+            if snapshot.get(path) != value:
+                self.thumbnail_manager.cache.invalidate(str(path))
         self._folder_snapshot = snapshot
-        self.thumb_view.setFolder(self.current_folder)
+        self.thumb_view.setFolder(self.current_folder, snapshot)
+        if not selected and not current_path and not scroll:
+            return
         for row in range(self.thumb_view.count()):
             item = self.thumb_view.item(row)
             if item.data(ROLE_PATH) == current_path:
@@ -1332,7 +1394,7 @@ class BrowserTabWidget(QWidget):
         self.thumb_view.verticalScrollBar().setValue(scroll)
 
     def _refresh_visible(self):
-        if self.isVisible(): self.refresh(only_if_changed=True)
+        if self.isVisible(): self.refresh(only_if_changed=True, background=True)
 
     def browse_folder(self):
         folder = QFileDialog.getExistingDirectory(
